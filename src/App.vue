@@ -271,11 +271,9 @@ const myProgressPercent = computed(() => {
   return Math.round((myDateCount.value / totalDateCount.value) * 100);
 });
 
-// 首页统计：运动总次数、阅读总次数
-const totalSportCount = computed(() => logs.value.length);
-const totalReadingCount = computed(
-  () => lifeRecords.value.filter((r) => r.tab === "reading").length
-);
+// 首页统计：运动总天数（一天算一次）、阅读总次数
+const totalSportCount = computed(() => new Set(logs.value.map((l) => l.date)).size);
+const totalReadingCount = computed(() => books.value.length);
 
 const currentLifeRecords = computed(() =>
   lifeRecords.value
@@ -283,7 +281,8 @@ const currentLifeRecords = computed(() =>
     .sort((a, b) => b.createdAt - a.createdAt)
 );
 
-// 记账模块：三餐默认快捷项 + 当日/本周消费统计
+// 记账模块：按人分开记账（支持切换查看自己或对方）
+const financeOwner = ref<"me" | "partner">("me");
 const financeQuickItems = ["早餐", "午餐", "晚餐"];
 const lifeAmountInputRef = ref<HTMLInputElement | null>(null);
 
@@ -310,18 +309,165 @@ const financeRecords = computed(() =>
   lifeRecords.value.filter((r) => r.tab === "finance")
 );
 
-const financeSelectedDateTotal = computed(() =>
+const activeFinanceKey = computed(() =>
+  financeOwner.value === "me" ? currentKey.value : partnerMember.value?.key
+);
+
+const scopedFinanceRecords = computed(() =>
   financeRecords.value
+    .filter((r) => r.userKey === activeFinanceKey.value)
+    .sort((a, b) => b.createdAt - a.createdAt)
+);
+
+const financeSelectedDateTotal = computed(() =>
+  scopedFinanceRecords.value
     .filter((r) => r.date === selectedDate.value)
     .reduce((sum, r) => sum + (Number(r.amount) || 0), 0)
 );
 
 const financeSelectedWeekTotal = computed(() => {
   const { start, end } = getWeekRange(selectedDate.value);
-  return financeRecords.value
+  return scopedFinanceRecords.value
     .filter((r) => r.date >= start && r.date <= end)
     .reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
 });
+
+// 阅读模块：专属书架与进度管理
+interface BookNote {
+  id: string;
+  page: number;
+  content: string;
+  date: string;
+}
+
+interface BookItem {
+  id: string;
+  userKey: "user_a" | "user_b";
+  title: string;
+  author: string;
+  status: "reading" | "done" | "wish";
+  currentPage: number;
+  totalPage: number;
+  note: string;
+  notes?: BookNote[];
+  updatedAt: number;
+}
+
+const STORAGE_BOOKS_KEY = "duo_lifes_books";
+const books = ref<BookItem[]>([]);
+const bookFilter = ref<"all" | "reading" | "done" | "wish">("all");
+const bookTitle = ref("");
+const bookAuthor = ref("");
+const bookTotalPage = ref<number>(200);
+const bookStatus = ref<"reading" | "done" | "wish">("reading");
+
+// 单本书籍更新页数与感想
+const editingBookId = ref<string | null>(null);
+const editBookPage = ref<number>(0);
+const editBookNote = ref<string>("");
+
+function startUpdateBook(book: BookItem) {
+  editingBookId.value = book.id;
+  editBookPage.value = book.currentPage;
+  editBookNote.value = "";
+}
+
+function saveUpdateBook(book: BookItem) {
+  const nextPage = Math.min(book.totalPage, Math.max(0, Number(editBookPage.value) || 0));
+  const noteText = editBookNote.value.trim();
+  books.value = books.value.map((b) => {
+    if (b.id !== book.id) return b;
+    const prevNotes = Array.isArray(b.notes) ? b.notes : [];
+    const nextNotes = noteText
+      ? [
+          {
+            id: `bn-${Date.now()}`,
+            page: nextPage,
+            content: noteText,
+            date: todayStr,
+          },
+          ...prevNotes,
+        ]
+      : prevNotes;
+    return {
+      ...b,
+      currentPage: nextPage,
+      status: nextPage >= b.totalPage ? "done" : nextPage > 0 ? "reading" : b.status,
+      notes: nextNotes,
+      updatedAt: Date.now(),
+    };
+  });
+  saveBooksToStorage();
+  editingBookId.value = null;
+  triggerToast("已更新阅读进度与感想");
+}
+
+const filteredBooks = computed(() =>
+  books.value
+    .filter((b) => (bookFilter.value === "all" ? true : b.status === bookFilter.value))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+);
+
+function saveBooksToStorage() {
+  localStorage.setItem(STORAGE_BOOKS_KEY, JSON.stringify(books.value));
+  syncToCloud(STORAGE_BOOKS_KEY, books.value);
+}
+
+function addBook() {
+  if (!currentKey.value) return;
+  const title = bookTitle.value.trim();
+  if (!title) return;
+  const total = Math.max(1, Number(bookTotalPage.value) || 200);
+  const newBook: BookItem = {
+    id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    userKey: currentKey.value,
+    title,
+    author: bookAuthor.value.trim(),
+    status: bookStatus.value,
+    currentPage: bookStatus.value === "done" ? total : 0,
+    totalPage: total,
+    note: "",
+    updatedAt: Date.now(),
+  };
+  books.value.unshift(newBook);
+  saveBooksToStorage();
+  bookTitle.value = "";
+  bookAuthor.value = "";
+  triggerToast("已加入书架");
+}
+
+function addBookPages(id: string, delta: number) {
+  books.value = books.value.map((b) => {
+    if (b.id !== id) return b;
+    const next = Math.min(b.totalPage, Math.max(0, b.currentPage + delta));
+    return {
+      ...b,
+      currentPage: next,
+      status: next >= b.totalPage ? "done" : "reading",
+      updatedAt: Date.now(),
+    };
+  });
+  saveBooksToStorage();
+}
+
+function toggleBookDone(id: string) {
+  books.value = books.value.map((b) => {
+    if (b.id !== id) return b;
+    const isDone = b.status === "done";
+    return {
+      ...b,
+      status: isDone ? "reading" : "done",
+      currentPage: isDone ? b.currentPage : b.totalPage,
+      updatedAt: Date.now(),
+    };
+  });
+  saveBooksToStorage();
+}
+
+function deleteBook(id: string) {
+  books.value = books.value.filter((b) => b.id !== id);
+  saveBooksToStorage();
+}
 
 // 首页多维度统计（当天、当周、当月、当年）与图表切换
 const homeChartMode = ref<"week" | "month" | "year">("week");
@@ -358,7 +504,7 @@ const homeSummaryCards = computed(() => {
   const yearPrefix = anchor.slice(0, 4);
 
   const calc = (pred: (date: string) => boolean) => ({
-    sport: logs.value.filter((l) => pred(l.date)).length,
+    sport: new Set(logs.value.filter((l) => pred(l.date)).map((l) => l.date)).size,
     finance: financeRecords.value
       .filter((r) => pred(r.date))
       .reduce((s, r) => s + (Number(r.amount) || 0), 0),
@@ -382,7 +528,7 @@ const homeChartBars = computed(() => {
     dates.forEach((dateStr, idx) => {
       items.push({
         label: `周${weekNames[idx]}`,
-        sport: logs.value.filter((l) => l.date === dateStr).length,
+        sport: logs.value.some((l) => l.date === dateStr) ? 1 : 0,
         finance: financeRecords.value
           .filter((r) => r.date === dateStr)
           .reduce((s, r) => s + (Number(r.amount) || 0), 0),
@@ -396,7 +542,7 @@ const homeChartBars = computed(() => {
       const dateStr = formatDate(new Date(y, m, day));
       items.push({
         label: String(day),
-        sport: logs.value.filter((l) => l.date === dateStr).length,
+        sport: logs.value.some((l) => l.date === dateStr) ? 1 : 0,
         finance: financeRecords.value
           .filter((r) => r.date === dateStr)
           .reduce((s, r) => s + (Number(r.amount) || 0), 0),
@@ -408,7 +554,7 @@ const homeChartBars = computed(() => {
       const prefix = `${y}-${String(m).padStart(2, "0")}`;
       items.push({
         label: `${m}月`,
-        sport: logs.value.filter((l) => l.date.startsWith(prefix)).length,
+        sport: new Set(logs.value.filter((l) => l.date.startsWith(prefix)).map((l) => l.date)).size,
         finance: financeRecords.value
           .filter((r) => r.date.startsWith(prefix))
           .reduce((s, r) => s + (Number(r.amount) || 0), 0),
@@ -625,6 +771,9 @@ function applyCloudRecord(key: string, val: unknown) {
   } else if (key === STORAGE_LIFE_KEY && Array.isArray(val)) {
     lifeRecords.value = val;
     localStorage.setItem(STORAGE_LIFE_KEY, JSON.stringify(val));
+  } else if (key === STORAGE_BOOKS_KEY && Array.isArray(val)) {
+    books.value = val;
+    localStorage.setItem(STORAGE_BOOKS_KEY, JSON.stringify(val));
   }
 }
 
@@ -730,6 +879,16 @@ onMounted(() => {
     try {
       const parsed = JSON.parse(savedLife);
       if (Array.isArray(parsed)) lifeRecords.value = parsed;
+    } catch {
+      // ignore
+    }
+  }
+
+  const savedBooks = localStorage.getItem(STORAGE_BOOKS_KEY);
+  if (savedBooks) {
+    try {
+      const parsed = JSON.parse(savedBooks);
+      if (Array.isArray(parsed)) books.value = parsed;
     } catch {
       // ignore
     }
@@ -1191,7 +1350,7 @@ function getCategoryStyle(category: string) {
 
 function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
   if (myCount > 0 && partnerCount > 0) {
-    return "bg-emerald-400 text-white font-semibold shadow-xs";
+    return "bg-purple-300 text-purple-950 font-semibold shadow-xs";
   }
   if (myCount > 0 || partnerCount > 0) {
     return "bg-emerald-200 text-emerald-900 font-medium";
@@ -1216,7 +1375,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
             <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
           </svg>
         </div>
-        <h1 class="text-2xl font-bold tracking-tight text-slate-900">Duo Lifes</h1>
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900">OurDays</h1>
         <p class="mt-2 text-sm text-slate-500">选择你的身份，开启我们的日常记录</p>
 
         <div class="mt-8 grid grid-cols-2 gap-4">
@@ -1258,7 +1417,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
               <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
             </svg>
           </div>
-          <span class="text-lg font-bold tracking-tight text-slate-900">Duo Lifes</span>
+          <span class="text-lg font-bold tracking-tight text-slate-900">OurDays</span>
           <span class="text-[11px] px-2 py-0.5 rounded-full bg-pink-50 text-pink-500 font-medium border border-pink-100">
             v{{ appVersion }}
           </span>
@@ -1968,7 +2127,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                     <span class="w-2.5 h-2.5 rounded-xs bg-emerald-200 inline-block"></span>单人运动
                   </span>
                   <span class="flex items-center gap-1">
-                    <span class="w-2.5 h-2.5 rounded-xs bg-emerald-400 inline-block"></span>双人打卡
+                    <span class="w-2.5 h-2.5 rounded-xs bg-purple-300 inline-block"></span>双人打卡
                   </span>
                 </div>
               </div>
@@ -2053,17 +2212,245 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
             </aside>
           </div>
 
-          <!-- 3. 阅读 / 旅行 / 佳肴 / 记账 轻量记录页 -->
-          <div v-else class="max-w-3xl space-y-6">
-            <!-- 记账专属：当日与本周消费统计 -->
-            <div v-if="activeTab === 'finance'" class="grid grid-cols-2 gap-4">
-              <div class="bg-white/90 rounded-2xl border border-emerald-100 p-5 shadow-xs">
-                <div class="text-xs text-slate-400">{{ selectedDate }} 当日消费</div>
-                <div class="mt-1 text-2xl font-bold text-emerald-600">¥{{ financeSelectedDateTotal }}</div>
+          <!-- 3. 专属阅读界面 -->
+          <div v-else-if="activeTab === 'reading'" class="max-w-4xl space-y-6">
+            <div class="bg-white/90 rounded-2xl border border-amber-100 p-6 shadow-xs">
+              <div class="flex items-center justify-between mb-4">
+                <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <span>📖</span>
+                  <span>双人书架</span>
+                </h2>
+                <div class="inline-flex bg-amber-50 p-0.5 rounded-lg text-xs">
+                  <button
+                    v-for="f in ([{id:'all',label:'全部'},{id:'reading',label:'在读'},{id:'done',label:'已读完'},{id:'wish',label:'想读'}] as const)"
+                    :key="f.id"
+                    @click="bookFilter = f.id"
+                    :class="[bookFilter === f.id ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500', 'px-2.5 py-1 rounded-md transition cursor-pointer']"
+                  >
+                    {{ f.label }}
+                  </button>
+                </div>
               </div>
-              <div class="bg-white/90 rounded-2xl border border-emerald-100 p-5 shadow-xs">
-                <div class="text-xs text-slate-400">当前周消费</div>
-                <div class="mt-1 text-2xl font-bold text-teal-600">¥{{ financeSelectedWeekTotal }}</div>
+
+              <div class="grid grid-cols-12 gap-3">
+                <input
+                  v-model="bookTitle"
+                  @keyup.enter="addBook"
+                  type="text"
+                  placeholder="书名..."
+                  class="col-span-4 px-3 py-2 text-sm border border-amber-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-200"
+                />
+                <input
+                  v-model="bookAuthor"
+                  @keyup.enter="addBook"
+                  type="text"
+                  placeholder="作者（可选）"
+                  class="col-span-3 px-3 py-2 text-sm border border-amber-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-200"
+                />
+                <input
+                  v-model.number="bookTotalPage"
+                  type="number"
+                  min="1"
+                  placeholder="总页数"
+                  class="col-span-2 px-3 py-2 text-sm border border-amber-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-200"
+                />
+                <select
+                  v-model="bookStatus"
+                  class="col-span-2 px-2 py-2 text-xs border border-amber-100 rounded-xl bg-white focus:outline-none"
+                >
+                  <option value="reading">在读</option>
+                  <option value="wish">想读</option>
+                  <option value="done">已读完</option>
+                </select>
+                <button
+                  @click="addBook"
+                  class="col-span-1 py-2 rounded-xl bg-amber-400 text-white text-sm font-medium hover:bg-amber-500 active:scale-95 transition cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div
+                v-for="book in filteredBooks"
+                :key="book.id"
+                :class="[
+                  book.status === 'done' ? 'border-orange-200 bg-orange-50/40' : 'border-amber-100 bg-white/90',
+                  'group rounded-2xl border p-5 shadow-xs flex flex-col justify-between gap-3',
+                ]"
+              >
+                <div>
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 class="text-sm font-bold text-slate-900">{{ book.title }}</h3>
+                      <p class="text-xs text-slate-400 mt-0.5">
+                        {{ book.author || '未知作者' }} · {{ members.find((m) => m.key === book.userKey)?.name }}
+                      </p>
+                    </div>
+                    <span
+                      :class="[
+                        book.status === 'done'
+                          ? 'bg-orange-100 text-orange-600'
+                          : book.status === 'reading'
+                          ? 'bg-sky-100 text-sky-600'
+                          : 'bg-slate-100 text-slate-500',
+                        'text-[11px] px-2 py-0.5 rounded-full font-medium',
+                      ]"
+                    >
+                      {{ book.status === 'done' ? '已读完' : book.status === 'reading' ? '在读' : '想读' }}
+                    </span>
+                  </div>
+
+                  <div class="mt-3">
+                    <div class="flex justify-between text-[11px] text-slate-500 mb-1">
+                      <span>进度 {{ book.currentPage }} / {{ book.totalPage }} 页</span>
+                      <span>{{ Math.round((book.currentPage / book.totalPage) * 100) }}%</span>
+                    </div>
+                    <div class="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        :class="[book.status === 'done' ? 'bg-orange-400' : 'bg-amber-400', 'h-full transition-all duration-300']"
+                        :style="{ width: `${Math.min(100, Math.round((book.currentPage / book.totalPage) * 100))}%` }"
+                      ></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                  <div class="flex items-center gap-1">
+                    <button
+                      @click="addBookPages(book.id, -1)"
+                      class="text-xs px-1.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition cursor-pointer"
+                      title="减1页"
+                    >
+                      -1
+                    </button>
+                    <button
+                      @click="addBookPages(book.id, 1)"
+                      class="text-xs px-1.5 py-1 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 transition cursor-pointer"
+                      title="加1页"
+                    >
+                      +1
+                    </button>
+                    <button
+                      @click="addBookPages(book.id, 5)"
+                      class="text-xs px-1.5 py-1 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 transition cursor-pointer"
+                      title="加5页"
+                    >
+                      +5
+                    </button>
+                    <button
+                      @click="addBookPages(book.id, 10)"
+                      class="text-xs px-1.5 py-1 rounded-lg bg-amber-50 text-amber-700 hover:bg-amber-100 transition cursor-pointer"
+                      title="加10页"
+                    >
+                      +10
+                    </button>
+                    <button
+                      @click="startUpdateBook(book)"
+                      class="text-xs px-2 py-1 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 transition cursor-pointer"
+                    >
+                      更新/感想
+                    </button>
+                    <button
+                      @click="toggleBookDone(book.id)"
+                      class="text-xs px-2 py-1 rounded-lg bg-orange-50 text-orange-600 hover:bg-orange-100 transition cursor-pointer"
+                    >
+                      {{ book.status === 'done' ? '重读' : '读完' }}
+                    </button>
+                  </div>
+                  <button
+                    @click="deleteBook(book.id)"
+                    class="opacity-0 group-hover:opacity-100 text-xs text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                  >
+                    删除
+                  </button>
+                </div>
+
+                <!-- 更新页数与感想表单 -->
+                <div v-if="editingBookId === book.id" class="pt-2 border-t border-amber-100 space-y-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs text-slate-500">当前页数：</span>
+                    <input
+                      v-model.number="editBookPage"
+                      type="number"
+                      min="0"
+                      :max="book.totalPage"
+                      class="w-20 px-2 py-1 text-xs border border-amber-200 rounded-lg focus:outline-none"
+                    />
+                    <span class="text-xs text-slate-400">/ {{ book.totalPage }}</span>
+                  </div>
+                  <textarea
+                    v-model="editBookNote"
+                    @keyup.ctrl.enter="saveUpdateBook(book)"
+                    rows="3"
+                    placeholder="记录这一次的阅读感想（右下角可拖拽调节大小，Ctrl+Enter 保存）..."
+                    class="w-full px-2.5 py-1.5 text-xs border border-amber-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-200 resize-y min-h-16"
+                  ></textarea>
+                  <div class="flex justify-end gap-2">
+                    <button
+                      @click="editingBookId = null"
+                      class="text-xs px-2 py-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      @click="saveUpdateBook(book)"
+                      class="text-xs px-3 py-1 bg-amber-400 text-white rounded-lg hover:bg-amber-500 cursor-pointer"
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 历史感想列表 -->
+                <ul v-if="book.notes && book.notes.length > 0" class="pt-2 border-t border-slate-100 space-y-1.5 max-h-28 overflow-y-auto">
+                  <li
+                    v-for="n in book.notes"
+                    :key="n.id"
+                    class="text-xs bg-amber-50/50 rounded-lg px-2.5 py-1.5 text-slate-600 flex items-start justify-between gap-2"
+                  >
+                    <span>
+                      <strong class="text-amber-600 font-medium mr-1">P.{{ n.page }}</strong>
+                      {{ n.content }}
+                    </span>
+                    <span class="text-[10px] text-slate-400 shrink-0">{{ n.date.slice(5) }}</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. 旅行 / 佳肴 / 记账 轻量记录页 -->
+          <div v-else class="max-w-3xl space-y-6">
+            <!-- 记账专属：按人分开的当日与本周消费统计 -->
+            <div v-if="activeTab === 'finance'" class="space-y-4">
+              <div class="flex items-center justify-between">
+                <span class="text-xs text-slate-500">当前查看账本：</span>
+                <div class="inline-flex bg-white p-0.5 rounded-xl border border-emerald-100 text-xs">
+                  <button
+                    @click="financeOwner = 'me'"
+                    :class="[financeOwner === 'me' ? 'bg-emerald-500 text-white font-semibold' : 'text-slate-500', 'px-3 py-1 rounded-lg transition cursor-pointer']"
+                  >
+                    {{ currentMember.name }} 的账本
+                  </button>
+                  <button
+                    @click="financeOwner = 'partner'"
+                    :class="[financeOwner === 'partner' ? 'bg-emerald-500 text-white font-semibold' : 'text-slate-500', 'px-3 py-1 rounded-lg transition cursor-pointer']"
+                  >
+                    {{ partnerMember?.name }} 的账本
+                  </button>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 gap-4">
+                <div class="bg-white/90 rounded-2xl border border-emerald-100 p-5 shadow-xs">
+                  <div class="text-xs text-slate-400">{{ selectedDate }} 当日消费</div>
+                  <div class="mt-1 text-2xl font-bold text-emerald-600">¥{{ financeSelectedDateTotal }}</div>
+                </div>
+                <div class="bg-white/90 rounded-2xl border border-emerald-100 p-5 shadow-xs">
+                  <div class="text-xs text-slate-400">当前周消费</div>
+                  <div class="mt-1 text-2xl font-bold text-teal-600">¥{{ financeSelectedWeekTotal }}</div>
+                </div>
               </div>
             </div>
 
@@ -2096,7 +2483,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                   v-model="lifeTitle"
                   @keyup.enter="addLifeRecord"
                   type="text"
-                  :placeholder="activeTab === 'reading' ? '书名 / 文章...' : activeTab === 'travel' ? '目的地 / 景点...' : activeTab === 'food' ? '菜品 / 餐厅...' : '消费项目...'"
+                  :placeholder="activeTab === 'travel' ? '目的地 / 景点...' : activeTab === 'food' ? '菜品 / 餐厅...' : '消费项目...'"
                   class="col-span-5 px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-200"
                 />
                 <input
@@ -2128,12 +2515,12 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
             </div>
 
             <div class="bg-white/90 rounded-2xl border border-slate-200/70 p-6 shadow-xs">
-              <div v-if="currentLifeRecords.length === 0" class="py-10 text-center text-sm text-slate-400">
+              <div v-if="(activeTab === 'finance' ? scopedFinanceRecords : currentLifeRecords).length === 0" class="py-10 text-center text-sm text-slate-400">
                 还没有{{ currentNavConfig.label }}记录，快来记下第一笔吧！
               </div>
               <ul v-else class="space-y-2.5">
                 <li
-                  v-for="rec in currentLifeRecords"
+                  v-for="rec in (activeTab === 'finance' ? scopedFinanceRecords : currentLifeRecords)"
                   :key="rec.id"
                   class="group flex items-center justify-between p-3.5 rounded-xl bg-slate-50/70 border border-slate-100"
                 >
