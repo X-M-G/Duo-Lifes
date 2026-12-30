@@ -1533,8 +1533,8 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
 
       <!-- 主体：左侧任务栏 + 右侧内容区 -->
       <div class="flex-1 flex max-w-7xl w-full mx-auto">
-        <!-- 左侧任务栏 -->
-        <aside class="w-44 shrink-0 p-4 border-r border-pink-100/70 bg-white/50 backdrop-blur-xs flex flex-col gap-1.5">
+        <!-- 电脑端左侧任务栏 -->
+        <aside class="hidden md:flex w-44 shrink-0 p-4 border-r border-pink-100/70 bg-white/50 backdrop-blur-xs flex-col gap-1.5">
           <button
             v-for="item in navItems"
             :key="item.id"
@@ -1551,8 +1551,26 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
           </button>
         </aside>
 
+        <!-- 手机端底部导航栏 -->
+        <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-pink-100 px-2 py-1.5 flex items-center justify-around shadow-sm">
+          <button
+            v-for="item in navItems"
+            :key="item.id"
+            @click="activeTab = item.id"
+            :class="[
+              activeTab === item.id
+                ? 'text-pink-500 font-semibold'
+                : 'text-slate-500',
+              'flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] transition cursor-pointer',
+            ]"
+          >
+            <span class="text-base leading-none">{{ item.icon }}</span>
+            <span>{{ item.label }}</span>
+          </button>
+        </nav>
+
         <!-- 右侧内容区 -->
-        <main class="flex-1 p-6 overflow-y-auto">
+        <main class="flex-1 p-4 md:p-6 pb-24 md:pb-6 overflow-y-auto">
           <!-- 发现新版本自动更新横幅 -->
           <Transition name="fade">
             <div
