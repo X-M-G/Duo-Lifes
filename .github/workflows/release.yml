@@ -33,7 +33,7 @@ jobs:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm install --registry=https://registry.npmjs.org
 
       - name: Build & Publish Tauri App
         uses: tauri-apps/tauri-action@v0
