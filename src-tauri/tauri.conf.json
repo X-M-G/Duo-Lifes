@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "duo-lifes",
+  "version": "0.1.0",
+  "identifier": "com.duolifes.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Duo Lifes",
+        "width": 1080,
+        "height": 720
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "requireSignedVersion": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4NzkyNDUxQUVGQzQ5NkEKUldScVNmeXVVU1I1ZUkyV2ZXV3FsZjNKM3lzMFNUUmdkQVN0c2ZHcnFodzdBTDcrUlZVbVdrVFYK",
+      "endpoints": [
+        "https://github.com/X-M-G/Duo-Lifes/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}
