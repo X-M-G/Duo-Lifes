@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from "vue";
+import { supabase } from "./lib/supabase";
 
 type NavTab = "home" | "sport" | "reading" | "travel" | "food" | "finance";
 
@@ -583,9 +584,74 @@ async function installAppUpdate() {
   }
 }
 
+// 云端同步辅助函数（同时写入 localStorage 和 Supabase）
+async function syncToCloud(key: string, value: unknown) {
+  try {
+    await supabase
+      .from("duo_data")
+      .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: "key" });
+  } catch {
+    // 离线时静默降级为本地存储
+  }
+}
+
+function applyCloudRecord(key: string, val: unknown) {
+  if (!val) return;
+  if (key === STORAGE_MEMBERS_KEY && Array.isArray(val) && val.length === 2) {
+    members.value = val;
+    localStorage.setItem(STORAGE_MEMBERS_KEY, JSON.stringify(val));
+  } else if (key === STORAGE_EXERCISES_KEY && typeof val === "object") {
+    exercisesByUser.value = val as Record<"user_a" | "user_b", ExerciseItem[]>;
+    localStorage.setItem(STORAGE_EXERCISES_KEY, JSON.stringify(val));
+  } else if (key === STORAGE_TEMPLATES_KEY && Array.isArray(val)) {
+    planTemplates.value = val;
+    localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(val));
+  } else if (key === STORAGE_LOGS_KEY && Array.isArray(val)) {
+    logs.value = val;
+    localStorage.setItem(STORAGE_LOGS_KEY, JSON.stringify(val));
+  } else if (key === STORAGE_PLANS_KEY && Array.isArray(val)) {
+    plans.value = val;
+    localStorage.setItem(STORAGE_PLANS_KEY, JSON.stringify(val));
+  } else if (key === STORAGE_POKES_KEY && typeof val === "object") {
+    pokes.value = val as Record<string, { fromName: string; date: string }>;
+    localStorage.setItem(STORAGE_POKES_KEY, JSON.stringify(val));
+  } else if (key === STORAGE_LIFE_KEY && Array.isArray(val)) {
+    lifeRecords.value = val;
+    localStorage.setItem(STORAGE_LIFE_KEY, JSON.stringify(val));
+  }
+}
+
+async function initCloudSync() {
+  try {
+    const { data, error } = await supabase.from("duo_data").select("key, value");
+    if (!error && Array.isArray(data)) {
+      for (const row of data) {
+        applyCloudRecord(row.key, row.value);
+      }
+    }
+
+    supabase
+      .channel("duo_data_realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "duo_data" },
+        (payload) => {
+          const row = payload.new as { key?: string; value?: unknown } | undefined;
+          if (row?.key) {
+            applyCloudRecord(row.key, row.value);
+          }
+        }
+      )
+      .subscribe();
+  } catch {
+    // ignore offline
+  }
+}
+
 onMounted(() => {
   window.addEventListener("keydown", handleKeydown);
   checkForAppUpdate();
+  initCloudSync();
 
   const savedMembers = localStorage.getItem(STORAGE_MEMBERS_KEY);
   if (savedMembers) {
@@ -724,22 +790,27 @@ function addQuickValue(delta: number) {
 
 function saveLogsToStorage() {
   localStorage.setItem(STORAGE_LOGS_KEY, JSON.stringify(logs.value));
+  syncToCloud(STORAGE_LOGS_KEY, logs.value);
 }
 
 function savePlansToStorage() {
   localStorage.setItem(STORAGE_PLANS_KEY, JSON.stringify(plans.value));
+  syncToCloud(STORAGE_PLANS_KEY, plans.value);
 }
 
 function saveExercisesToStorage() {
   localStorage.setItem(STORAGE_EXERCISES_KEY, JSON.stringify(exercisesByUser.value));
+  syncToCloud(STORAGE_EXERCISES_KEY, exercisesByUser.value);
 }
 
 function saveTemplatesToStorage() {
   localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(planTemplates.value));
+  syncToCloud(STORAGE_TEMPLATES_KEY, planTemplates.value);
 }
 
 function saveLifeToStorage() {
   localStorage.setItem(STORAGE_LIFE_KEY, JSON.stringify(lifeRecords.value));
+  syncToCloud(STORAGE_LIFE_KEY, lifeRecords.value);
 }
 
 function submitEntry() {
