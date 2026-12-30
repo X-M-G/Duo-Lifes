@@ -38,6 +38,7 @@
       "requireSignedVersion": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4NzkyNDUxQUVGQzQ5NkEKUldScVNmeXVVU1I1ZUkyV2ZXV3FsZjNKM3lzMFNUUmdkQVN0c2ZHcnFodzdBTDcrUlZVbVdrVFYK",
       "endpoints": [
+        "https://duo-lifes-update.3441989995.workers.dev/latest/download/latest.json",
         "https://github.com/X-M-G/Duo-Lifes/releases/latest/download/latest.json"
       ]
     }
