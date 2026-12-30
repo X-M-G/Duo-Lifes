@@ -355,6 +355,7 @@ interface BookItem {
 
 const STORAGE_BOOKS_KEY = "duo_lifes_books";
 const books = ref<BookItem[]>([]);
+const bookOwner = ref<"me" | "partner">("me");
 const bookFilter = ref<"all" | "reading" | "done" | "wish">("all");
 const bookTitle = ref("");
 const bookAuthor = ref("");
@@ -402,9 +403,17 @@ function saveUpdateBook(book: BookItem) {
   triggerToast("已更新阅读进度与感想");
 }
 
+const activeBookKey = computed(() =>
+  bookOwner.value === "me" ? currentKey.value : partnerMember.value?.key
+);
+
 const filteredBooks = computed(() =>
   books.value
-    .filter((b) => (bookFilter.value === "all" ? true : b.status === bookFilter.value))
+    .filter(
+      (b) =>
+        b.userKey === activeBookKey.value &&
+        (bookFilter.value === "all" ? true : b.status === bookFilter.value)
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt)
 );
 
@@ -2215,11 +2224,27 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
           <!-- 3. 专属阅读界面 -->
           <div v-else-if="activeTab === 'reading'" class="max-w-4xl space-y-6">
             <div class="bg-white/90 rounded-2xl border border-amber-100 p-6 shadow-xs">
-              <div class="flex items-center justify-between mb-4">
-                <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <span>📖</span>
-                  <span>双人书架</span>
-                </h2>
+              <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div class="flex items-center gap-3">
+                  <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                    <span>📖</span>
+                    <span>{{ bookOwner === 'me' ? `${currentMember.name} 的书架` : `${partnerMember?.name} 的书架` }}</span>
+                  </h2>
+                  <div class="inline-flex bg-amber-50 p-0.5 rounded-lg text-xs">
+                    <button
+                      @click="bookOwner = 'me'"
+                      :class="[bookOwner === 'me' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500', 'px-2.5 py-1 rounded-md transition cursor-pointer']"
+                    >
+                      我的书架
+                    </button>
+                    <button
+                      @click="bookOwner = 'partner'"
+                      :class="[bookOwner === 'partner' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500', 'px-2.5 py-1 rounded-md transition cursor-pointer']"
+                    >
+                      {{ partnerMember?.name }} 的书架
+                    </button>
+                  </div>
+                </div>
                 <div class="inline-flex bg-amber-50 p-0.5 rounded-lg text-xs">
                   <button
                     v-for="f in ([{id:'all',label:'全部'},{id:'reading',label:'在读'},{id:'done',label:'已读完'},{id:'wish',label:'想读'}] as const)"
@@ -2232,7 +2257,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                 </div>
               </div>
 
-              <div class="grid grid-cols-12 gap-3">
+              <div v-if="bookOwner === 'me'" class="grid grid-cols-12 gap-3">
                 <input
                   v-model="bookTitle"
                   @keyup.enter="addBook"
@@ -2316,7 +2341,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                   </div>
                 </div>
 
-                <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                <div v-if="bookOwner === 'me'" class="flex items-center justify-between pt-2 border-t border-slate-100">
                   <div class="flex items-center gap-1">
                     <button
                       @click="addBookPages(book.id, -1)"
@@ -2478,7 +2503,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                 </button>
               </div>
 
-              <div class="grid grid-cols-12 gap-3">
+              <div v-if="bookOwner === 'me'" class="grid grid-cols-12 gap-3">
                 <input
                   v-model="lifeTitle"
                   @keyup.enter="addLifeRecord"
