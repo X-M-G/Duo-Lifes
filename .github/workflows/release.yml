@@ -35,6 +35,13 @@ jobs:
           node -e "require('fs').rmSync('package-lock.json', { force: true })"
           npm install --registry=https://registry.npmjs.org
 
+      - name: Sync version from git tag
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          (Get-Content package.json -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$ver`"" | Set-Content package.json -NoNewline
+          (Get-Content src-tauri/tauri.conf.json -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$ver`"" | Set-Content src-tauri/tauri.conf.json -NoNewline
+
       - name: Build & Publish Tauri App
         uses: tauri-apps/tauri-action@v0
         env:

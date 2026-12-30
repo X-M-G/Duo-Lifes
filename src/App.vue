@@ -553,10 +553,17 @@ function handleKeydown(e: KeyboardEvent) {
 }
 
 // 自动更新状态
+const appVersion = ref<string>("0.1.4");
 const availableUpdate = ref<{ version: string; downloadAndInstall: () => Promise<void> } | null>(null);
 const isUpdating = ref(false);
 
 async function checkForAppUpdate() {
+  try {
+    const { getVersion } = await import("@tauri-apps/api/app");
+    appVersion.value = await getVersion();
+  } catch {
+    // ignore in browser
+  }
   try {
     const { check } = await import("@tauri-apps/plugin-updater");
     const update = await check();
@@ -1252,6 +1259,9 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
             </svg>
           </div>
           <span class="text-lg font-bold tracking-tight text-slate-900">Duo Lifes</span>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-pink-50 text-pink-500 font-medium border border-pink-100">
+            v{{ appVersion }}
+          </span>
         </div>
 
         <!-- 日期选择器 -->
