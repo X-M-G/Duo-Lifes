@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from "vue";
 
+type NavTab = "home" | "sport" | "reading" | "travel" | "food" | "finance";
+
 interface MemberProfile {
   key: "user_a" | "user_b";
   name: string;
@@ -28,9 +30,10 @@ interface WorkoutLog {
   sets: number;
   value: number;
   note: string;
-  date: string; // YYYY-MM-DD
+  date: string;
   createdAt: number;
   likedByPartner?: boolean;
+  linkedPlanId?: string;
 }
 
 interface WorkoutPlan {
@@ -42,7 +45,7 @@ interface WorkoutPlan {
   unit: string;
   sets: number;
   value: number;
-  date: string; // YYYY-MM-DD
+  date: string;
   completed: boolean;
   createdAt: number;
 }
@@ -61,6 +64,17 @@ interface PlanTemplate {
   items: PlanTemplateItem[];
 }
 
+interface LifeRecord {
+  id: string;
+  userKey: "user_a" | "user_b";
+  tab: "reading" | "travel" | "food" | "finance";
+  title: string;
+  detail: string;
+  amount?: number;
+  date: string;
+  createdAt: number;
+}
+
 const STORAGE_MEMBERS_KEY = "duo_lifes_members";
 const STORAGE_CURRENT_KEY = "duo_lifes_current_member";
 const STORAGE_LOGS_KEY = "duo_lifes_logs";
@@ -68,19 +82,20 @@ const STORAGE_PLANS_KEY = "duo_lifes_plans";
 const STORAGE_EXERCISES_KEY = "duo_lifes_exercises_by_user";
 const STORAGE_TEMPLATES_KEY = "duo_lifes_plan_templates";
 const STORAGE_POKES_KEY = "duo_lifes_pokes";
+const STORAGE_LIFE_KEY = "duo_lifes_life_records";
 
 const defaultMembers: MemberProfile[] = [
   {
     key: "user_a",
     name: "RmmR",
-    color: "bg-sky-400",
-    ringColor: "ring-sky-400/30",
+    color: "bg-sky-300",
+    ringColor: "ring-sky-200",
   },
   {
     key: "user_b",
     name: "YmmY",
-    color: "bg-rose-400",
-    ringColor: "ring-rose-400/30",
+    color: "bg-pink-300",
+    ringColor: "ring-pink-200",
   },
 ];
 
@@ -115,6 +130,15 @@ const defaultTemplates: PlanTemplate[] = [
   },
 ];
 
+const navItems: { id: NavTab; label: string; icon: string; bgClass: string }[] = [
+  { id: "home", label: "首页", icon: "🏠", bgClass: "from-pink-50 via-white to-sky-50" },
+  { id: "sport", label: "运动", icon: "⚡", bgClass: "from-sky-50/70 via-white to-pink-50/70" },
+  { id: "reading", label: "阅读", icon: "📖", bgClass: "from-amber-50/70 via-white to-orange-50/40" },
+  { id: "travel", label: "旅行", icon: "✈️", bgClass: "from-cyan-50/70 via-white to-sky-50/50" },
+  { id: "food", label: "佳肴", icon: "🍜", bgClass: "from-orange-50/70 via-white to-rose-50/40" },
+  { id: "finance", label: "记账", icon: "💰", bgClass: "from-emerald-50/70 via-white to-teal-50/40" },
+];
+
 function formatDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -124,20 +148,20 @@ function formatDate(d: Date): string {
 
 const todayStr = formatDate(new Date());
 
+const activeTab = ref<NavTab>("home");
 const members = ref<MemberProfile[]>([...defaultMembers]);
 const currentKey = ref<"user_a" | "user_b" | null>(null);
 const logs = ref<WorkoutLog[]>([]);
 const plans = ref<WorkoutPlan[]>([]);
+const lifeRecords = ref<LifeRecord[]>([]);
 const selectedDate = ref<string>(todayStr);
 const currentMonthDate = ref<Date>(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
 
-// 每个人的专属动作库
 const exercisesByUser = ref<Record<"user_a" | "user_b", ExerciseItem[]>>({
   user_a: [...defaultExercises],
   user_b: [...defaultExercises],
 });
 
-// 计划模版
 const planTemplates = ref<PlanTemplate[]>([...defaultTemplates]);
 
 // 改名状态
@@ -173,12 +197,10 @@ const newTemplateName = ref("");
 // 戳一下提醒
 const pokes = ref<Record<string, { fromName: string; date: string }>>({});
 
-const myUnreadPoke = computed(() => {
-  if (!currentKey.value) return null;
-  const p = pokes.value[currentKey.value];
-  if (p && p.date === todayStr) return p;
-  return null;
-});
+// 其他生活模块录入表单
+const lifeTitle = ref("");
+const lifeDetail = ref("");
+const lifeAmount = ref<number | undefined>(undefined);
 
 // 轻提示
 const toastMessage = ref<string>("");
@@ -191,6 +213,10 @@ function triggerToast(msg: string) {
     showToast.value = false;
   }, 1600);
 }
+
+const currentNavConfig = computed(
+  () => navItems.find((n) => n.id === activeTab.value) ?? navItems[0]
+);
 
 const currentMember = computed(
   () => members.value.find((m) => m.key === currentKey.value) ?? null
@@ -210,6 +236,13 @@ const selectedExercise = computed(
 );
 
 const isToday = computed(() => selectedDate.value === todayStr);
+
+const myUnreadPoke = computed(() => {
+  if (!currentKey.value) return null;
+  const p = pokes.value[currentKey.value];
+  if (p && p.date === todayStr) return p;
+  return null;
+});
 
 const myDateLogs = computed(() =>
   logs.value
@@ -237,7 +270,161 @@ const myProgressPercent = computed(() => {
   return Math.round((myDateCount.value / totalDateCount.value) * 100);
 });
 
-// 计算连续打卡天数（从今天或昨天开始往前推）
+// 首页统计：运动总次数、阅读总次数
+const totalSportCount = computed(() => logs.value.length);
+const totalReadingCount = computed(
+  () => lifeRecords.value.filter((r) => r.tab === "reading").length
+);
+
+const currentLifeRecords = computed(() =>
+  lifeRecords.value
+    .filter((r) => r.tab === activeTab.value)
+    .sort((a, b) => b.createdAt - a.createdAt)
+);
+
+// 记账模块：三餐默认快捷项 + 当日/本周消费统计
+const financeQuickItems = ["早餐", "午餐", "晚餐"];
+const lifeAmountInputRef = ref<HTMLInputElement | null>(null);
+
+function chooseFinanceQuickItem(name: string) {
+  lifeTitle.value = name;
+  lifeAmountInputRef.value?.focus();
+}
+
+function getWeekRange(dateStr: string): { start: string; end: string; dates: string[] } {
+  const d = new Date(dateStr + "T00:00:00");
+  const day = (d.getDay() + 6) % 7; // 周一=0 .. 周日=6
+  const monday = new Date(d);
+  monday.setDate(d.getDate() - day);
+  const dates: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const cur = new Date(monday);
+    cur.setDate(monday.getDate() + i);
+    dates.push(formatDate(cur));
+  }
+  return { start: dates[0], end: dates[6], dates };
+}
+
+const financeRecords = computed(() =>
+  lifeRecords.value.filter((r) => r.tab === "finance")
+);
+
+const financeSelectedDateTotal = computed(() =>
+  financeRecords.value
+    .filter((r) => r.date === selectedDate.value)
+    .reduce((sum, r) => sum + (Number(r.amount) || 0), 0)
+);
+
+const financeSelectedWeekTotal = computed(() => {
+  const { start, end } = getWeekRange(selectedDate.value);
+  return financeRecords.value
+    .filter((r) => r.date >= start && r.date <= end)
+    .reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+});
+
+// 首页多维度统计（当天、当周、当月、当年）与图表切换
+const homeChartMode = ref<"week" | "month" | "year">("week");
+const homeAnchorDate = ref<string>(todayStr);
+
+function shiftHomeAnchor(delta: number) {
+  const d = new Date(homeAnchorDate.value + "T00:00:00");
+  if (homeChartMode.value === "week") {
+    d.setDate(d.getDate() + delta * 7);
+  } else if (homeChartMode.value === "month") {
+    d.setMonth(d.getMonth() + delta);
+  } else {
+    d.setFullYear(d.getFullYear() + delta);
+  }
+  homeAnchorDate.value = formatDate(d);
+}
+
+const homeAnchorLabel = computed(() => {
+  const d = new Date(homeAnchorDate.value + "T00:00:00");
+  if (homeChartMode.value === "week") {
+    const { start, end } = getWeekRange(homeAnchorDate.value);
+    return `${start.slice(5)} ~ ${end.slice(5)}`;
+  }
+  if (homeChartMode.value === "month") {
+    return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+  }
+  return `${d.getFullYear()}年`;
+});
+
+const homeSummaryCards = computed(() => {
+  const anchor = homeAnchorDate.value;
+  const { start: wStart, end: wEnd } = getWeekRange(anchor);
+  const monthPrefix = anchor.slice(0, 7);
+  const yearPrefix = anchor.slice(0, 4);
+
+  const calc = (pred: (date: string) => boolean) => ({
+    sport: logs.value.filter((l) => pred(l.date)).length,
+    finance: financeRecords.value
+      .filter((r) => pred(r.date))
+      .reduce((s, r) => s + (Number(r.amount) || 0), 0),
+  });
+
+  return [
+    { label: "当天", ...calc((d) => d === anchor) },
+    { label: "当周", ...calc((d) => d >= wStart && d <= wEnd) },
+    { label: "当月", ...calc((d) => d.startsWith(monthPrefix)) },
+    { label: "当年", ...calc((d) => d.startsWith(yearPrefix)) },
+  ];
+});
+
+const homeChartBars = computed(() => {
+  const d = new Date(homeAnchorDate.value + "T00:00:00");
+  const items: { label: string; sport: number; finance: number }[] = [];
+
+  if (homeChartMode.value === "week") {
+    const weekNames = ["一", "二", "三", "四", "五", "六", "日"];
+    const { dates } = getWeekRange(homeAnchorDate.value);
+    dates.forEach((dateStr, idx) => {
+      items.push({
+        label: `周${weekNames[idx]}`,
+        sport: logs.value.filter((l) => l.date === dateStr).length,
+        finance: financeRecords.value
+          .filter((r) => r.date === dateStr)
+          .reduce((s, r) => s + (Number(r.amount) || 0), 0),
+      });
+    });
+  } else if (homeChartMode.value === "month") {
+    const y = d.getFullYear();
+    const m = d.getMonth();
+    const days = new Date(y, m + 1, 0).getDate();
+    for (let day = 1; day <= days; day++) {
+      const dateStr = formatDate(new Date(y, m, day));
+      items.push({
+        label: String(day),
+        sport: logs.value.filter((l) => l.date === dateStr).length,
+        finance: financeRecords.value
+          .filter((r) => r.date === dateStr)
+          .reduce((s, r) => s + (Number(r.amount) || 0), 0),
+      });
+    }
+  } else {
+    const y = d.getFullYear();
+    for (let m = 1; m <= 12; m++) {
+      const prefix = `${y}-${String(m).padStart(2, "0")}`;
+      items.push({
+        label: `${m}月`,
+        sport: logs.value.filter((l) => l.date.startsWith(prefix)).length,
+        finance: financeRecords.value
+          .filter((r) => r.date.startsWith(prefix))
+          .reduce((s, r) => s + (Number(r.amount) || 0), 0),
+      });
+    }
+  }
+
+  const maxSport = Math.max(1, ...items.map((i) => i.sport));
+  const maxFinance = Math.max(1, ...items.map((i) => i.finance));
+
+  return items.map((i) => ({
+    ...i,
+    sportPct: Math.round((i.sport / maxSport) * 100),
+    financePct: Math.round((i.finance / maxFinance) * 100),
+  }));
+});
+
 function calcStreak(userKey: "user_a" | "user_b" | undefined): number {
   if (!userKey) return 0;
   const activeDates = new Set(
@@ -258,7 +445,7 @@ function calcStreak(userKey: "user_a" | "user_b" | undefined): number {
 const myStreak = computed(() => calcStreak(currentKey.value ?? undefined));
 const partnerStreak = computed(() => calcStreak(partnerMember.value?.key));
 
-// 运动量统计视角与时间范围
+// 运动量统计
 const statsTarget = ref<"me" | "partner">("me");
 const statsRange = ref<"today" | "month" | "all">("month");
 
@@ -316,8 +503,6 @@ const calendarCells = computed(() => {
   const month = currentMonthDate.value.getMonth();
   const firstDay = new Date(year, month, 1);
   const daysInMonth = new Date(year, month + 1, 0).getDate();
-
-  // 周一为第一天：0(周日)->6, 1(周一)->0 ... 6(周六)->5
   const startOffset = (firstDay.getDay() + 6) % 7;
 
   const cells: Array<{
@@ -366,8 +551,41 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
+// 自动更新状态
+const availableUpdate = ref<{ version: string; downloadAndInstall: () => Promise<void> } | null>(null);
+const isUpdating = ref(false);
+
+async function checkForAppUpdate() {
+  try {
+    const { check } = await import("@tauri-apps/plugin-updater");
+    const update = await check();
+    if (update) {
+      availableUpdate.value = {
+        version: update.version,
+        downloadAndInstall: async () => {
+          await update.downloadAndInstall();
+        },
+      };
+    }
+  } catch {
+    // 非 Tauri 环境或网络异常时静默忽略
+  }
+}
+
+async function installAppUpdate() {
+  if (!availableUpdate.value || isUpdating.value) return;
+  isUpdating.value = true;
+  try {
+    await availableUpdate.value.downloadAndInstall();
+  } catch {
+    isUpdating.value = false;
+    triggerToast("更新下载失败，请稍后重试");
+  }
+}
+
 onMounted(() => {
   window.addEventListener("keydown", handleKeydown);
+  checkForAppUpdate();
 
   const savedMembers = localStorage.getItem(STORAGE_MEMBERS_KEY);
   if (savedMembers) {
@@ -388,9 +606,7 @@ onMounted(() => {
   if (savedExercises) {
     try {
       const parsed = JSON.parse(savedExercises);
-      if (parsed?.user_a && parsed?.user_b) {
-        exercisesByUser.value = parsed;
-      }
+      if (parsed?.user_a && parsed?.user_b) exercisesByUser.value = parsed;
     } catch {
       // ignore
     }
@@ -431,6 +647,16 @@ onMounted(() => {
     try {
       const parsed = JSON.parse(savedPokes);
       if (parsed && typeof parsed === "object") pokes.value = parsed;
+    } catch {
+      // ignore
+    }
+  }
+
+  const savedLife = localStorage.getItem(STORAGE_LIFE_KEY);
+  if (savedLife) {
+    try {
+      const parsed = JSON.parse(savedLife);
+      if (Array.isArray(parsed)) lifeRecords.value = parsed;
     } catch {
       // ignore
     }
@@ -512,6 +738,10 @@ function saveTemplatesToStorage() {
   localStorage.setItem(STORAGE_TEMPLATES_KEY, JSON.stringify(planTemplates.value));
 }
 
+function saveLifeToStorage() {
+  localStorage.setItem(STORAGE_LIFE_KEY, JSON.stringify(lifeRecords.value));
+}
+
 function submitEntry() {
   if (!currentKey.value || !inputValue.value || inputValue.value <= 0 || !selectedExercise.value) return;
 
@@ -553,7 +783,7 @@ function submitEntry() {
   }
 }
 
-// 动作库管理（增删改）
+// 动作库管理
 function openExerciseModal() {
   resetExForm();
   showExerciseModal.value = true;
@@ -624,7 +854,7 @@ function deleteExercise(id: string) {
   triggerToast("已删除动作");
 }
 
-// 计划模版导入与保存
+// 计划模版
 function importTemplate(tpl: PlanTemplate) {
   if (!currentKey.value) return;
   const now = Date.now();
@@ -672,7 +902,7 @@ function deleteTemplate(id: string) {
   saveTemplatesToStorage();
 }
 
-// 原地编辑已记录的运动
+// 原地编辑记录
 function startEditLog(log: WorkoutLog) {
   editingLogId.value = log.id;
   editLogValue.value = log.value;
@@ -716,9 +946,7 @@ function toggleLikeLog(id: string) {
     return l;
   });
   saveLogsToStorage();
-  if (nowLiked) {
-    triggerToast("已给 TA 送出小红心");
-  }
+  if (nowLiked) triggerToast("已给 TA 送出小红心");
 }
 
 function pokePartner() {
@@ -742,29 +970,42 @@ function dismissPoke() {
   localStorage.setItem(STORAGE_POKES_KEY, JSON.stringify(pokes.value));
 }
 
-function completePlan(plan: WorkoutPlan) {
-  if (plan.completed || !currentKey.value) return;
-  plans.value = plans.value.map((p) =>
-    p.id === plan.id ? { ...p, completed: true } : p
-  );
-  savePlansToStorage();
+// 计划打钩 / 取消打钩（支持防误触）
+function togglePlan(plan: WorkoutPlan) {
+  if (!currentKey.value) return;
+  if (!plan.completed) {
+    plans.value = plans.value.map((p) =>
+      p.id === plan.id ? { ...p, completed: true } : p
+    );
+    savePlansToStorage();
 
-  const newLog: WorkoutLog = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    userKey: currentKey.value,
-    exerciseId: plan.exerciseId,
-    exerciseName: plan.exerciseName,
-    category: plan.category,
-    unit: plan.unit,
-    sets: plan.sets,
-    value: plan.value,
-    note: "完成计划",
-    date: plan.date,
-    createdAt: Date.now(),
-  };
-  logs.value.unshift(newLog);
-  saveLogsToStorage();
-  triggerToast(`已完成计划：${plan.exerciseName}`);
+    const newLog: WorkoutLog = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      userKey: currentKey.value,
+      exerciseId: plan.exerciseId,
+      exerciseName: plan.exerciseName,
+      category: plan.category,
+      unit: plan.unit,
+      sets: plan.sets,
+      value: plan.value,
+      note: "完成计划",
+      date: plan.date,
+      createdAt: Date.now(),
+      linkedPlanId: plan.id,
+    };
+    logs.value.unshift(newLog);
+    saveLogsToStorage();
+    triggerToast(`已完成计划：${plan.exerciseName}`);
+  } else {
+    // 取消打钩并移除关联的运动记录
+    plans.value = plans.value.map((p) =>
+      p.id === plan.id ? { ...p, completed: false } : p
+    );
+    savePlansToStorage();
+    logs.value = logs.value.filter((l) => l.linkedPlanId !== plan.id);
+    saveLogsToStorage();
+    triggerToast(`已取消完成：${plan.exerciseName}`);
+  }
 }
 
 function deletePlan(id: string) {
@@ -794,6 +1035,7 @@ function completeAllPlans() {
     note: "完成计划",
     date: plan.date,
     createdAt: now + idx,
+    linkedPlanId: plan.id,
   }));
   logs.value = [...newLogs, ...logs.value];
   saveLogsToStorage();
@@ -808,6 +1050,34 @@ function clearDatePlans() {
   triggerToast("已清空当日计划");
 }
 
+// 其他生活模块新增/删除
+function addLifeRecord() {
+  if (!currentKey.value || activeTab.value === "home" || activeTab.value === "sport") return;
+  const title = lifeTitle.value.trim();
+  if (!title) return;
+  const newRec: LifeRecord = {
+    id: `life-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    userKey: currentKey.value,
+    tab: activeTab.value,
+    title,
+    detail: lifeDetail.value.trim(),
+    amount: lifeAmount.value,
+    date: selectedDate.value,
+    createdAt: Date.now(),
+  };
+  lifeRecords.value.unshift(newRec);
+  saveLifeToStorage();
+  lifeTitle.value = "";
+  lifeDetail.value = "";
+  lifeAmount.value = undefined;
+  triggerToast("已保存记录");
+}
+
+function deleteLifeRecord(id: string) {
+  lifeRecords.value = lifeRecords.value.filter((r) => r.id !== id);
+  saveLifeToStorage();
+}
+
 function exportBackup() {
   const data = {
     members: members.value,
@@ -815,6 +1085,7 @@ function exportBackup() {
     planTemplates: planTemplates.value,
     plans: plans.value,
     logs: logs.value,
+    lifeRecords: lifeRecords.value,
     exportedAt: new Date().toISOString(),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -830,19 +1101,19 @@ function exportBackup() {
 function getCategoryStyle(category: string) {
   switch (category) {
     case "力量":
-      return "bg-amber-50 text-amber-700 border-amber-200/70";
+      return "bg-pink-50 text-pink-600 border-pink-200/70";
     case "有氧":
-      return "bg-sky-50 text-sky-700 border-sky-200/70";
+      return "bg-sky-50 text-sky-600 border-sky-200/70";
     case "核心":
-      return "bg-violet-50 text-violet-700 border-violet-200/70";
+      return "bg-orange-50 text-orange-600 border-orange-200/70";
     default:
-      return "bg-teal-50 text-teal-700 border-teal-200/70";
+      return "bg-teal-50 text-teal-600 border-teal-200/70";
   }
 }
 
 function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
   if (myCount > 0 && partnerCount > 0) {
-    return "bg-emerald-500 text-white font-semibold shadow-xs";
+    return "bg-emerald-400 text-white font-semibold shadow-xs";
   }
   if (myCount > 0 || partnerCount > 0) {
     return "bg-emerald-200 text-emerald-900 font-medium";
@@ -857,25 +1128,25 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
     <div
       v-if="!currentMember"
       key="welcome"
-      class="min-h-screen bg-gradient-to-br from-rose-50 via-white to-amber-50/60 flex flex-col items-center justify-center p-6 text-slate-800"
+      class="min-h-screen bg-gradient-to-br from-pink-50 via-white to-sky-50 flex flex-col items-center justify-center p-6 text-slate-800"
     >
       <div
-        class="w-full max-w-md bg-white/90 backdrop-blur rounded-3xl shadow-lg shadow-rose-100/80 border border-rose-100 p-8 text-center animate-pop-in"
+        class="w-full max-w-md bg-white/90 backdrop-blur rounded-3xl shadow-lg shadow-pink-100/70 border border-pink-100 p-8 text-center animate-pop-in"
       >
-        <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-400 to-pink-500 text-white mb-4 shadow-sm shadow-rose-200">
+        <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-gradient-to-br from-pink-300 to-sky-300 text-white mb-4 shadow-sm">
           <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
             <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
           </svg>
         </div>
         <h1 class="text-2xl font-bold tracking-tight text-slate-900">Duo Lifes</h1>
-        <p class="mt-2 text-sm text-rose-400/90">选择你的身份，一起记录每天的心动与汗水</p>
+        <p class="mt-2 text-sm text-slate-500">选择你的身份，开启我们的日常记录</p>
 
         <div class="mt-8 grid grid-cols-2 gap-4">
           <button
             v-for="member in members"
             :key="member.key"
             @click="selectMember(member.key)"
-            class="group flex flex-col items-center p-6 rounded-2xl border border-rose-100 bg-white hover:border-rose-300 hover:shadow-md hover:shadow-rose-100/60 hover:-translate-y-1 active:scale-95 transition-all duration-200 cursor-pointer"
+            class="group flex flex-col items-center p-6 rounded-2xl border border-pink-100 bg-white hover:border-sky-200 hover:shadow-md hover:-translate-y-1 active:scale-95 transition-all duration-200 cursor-pointer"
           >
             <div
               :class="[
@@ -895,12 +1166,16 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
       </div>
     </div>
 
-    <!-- 主界面 -->
-    <div v-else key="dashboard" class="min-h-screen bg-gradient-to-br from-rose-50/50 via-slate-50 to-amber-50/30 text-slate-800 flex flex-col">
+    <!-- 主界面（含左侧任务栏） -->
+    <div
+      v-else
+      key="dashboard"
+      :class="['min-h-screen bg-gradient-to-br text-slate-800 flex flex-col transition-colors duration-500', currentNavConfig.bgClass]"
+    >
       <!-- 顶部栏 -->
-      <header class="sticky top-0 z-20 bg-white/85 backdrop-blur border-b border-rose-100 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <header class="sticky top-0 z-20 bg-white/80 backdrop-blur border-b border-pink-100/80 px-6 py-3 flex flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-3">
-          <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-rose-400 to-pink-500 text-white flex items-center justify-center shadow-xs shadow-rose-200">
+          <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-pink-300 to-sky-300 text-white flex items-center justify-center shadow-xs">
             <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
               <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
             </svg>
@@ -909,10 +1184,10 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
         </div>
 
         <!-- 日期选择器 -->
-        <div class="flex items-center gap-1.5 bg-slate-100/80 p-1 rounded-xl border border-slate-200/70">
+        <div class="flex items-center gap-1.5 bg-white/90 p-1 rounded-xl border border-sky-100 shadow-2xs">
           <button
             @click="shiftDate(-1)"
-            class="px-2 py-1 text-xs text-slate-600 hover:bg-white hover:shadow-xs rounded-lg transition cursor-pointer"
+            class="px-2 py-1 text-xs text-slate-600 hover:bg-sky-50 rounded-lg transition cursor-pointer"
             title="前一天"
           >
             &larr;
@@ -924,7 +1199,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
           />
           <button
             @click="shiftDate(1)"
-            class="px-2 py-1 text-xs text-slate-600 hover:bg-white hover:shadow-xs rounded-lg transition cursor-pointer"
+            class="px-2 py-1 text-xs text-slate-600 hover:bg-sky-50 rounded-lg transition cursor-pointer"
             title="后一天"
           >
             &rarr;
@@ -932,7 +1207,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
           <button
             v-if="!isToday"
             @click="resetToToday"
-            class="ml-1 px-2 py-1 text-[11px] font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-700 transition cursor-pointer"
+            class="ml-1 px-2 py-1 text-[11px] font-medium bg-sky-400 text-white rounded-lg hover:bg-sky-500 transition cursor-pointer"
           >
             回今天
           </button>
@@ -956,12 +1231,12 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                 @keyup.esc="isEditingName = false"
                 type="text"
                 maxlength="16"
-                class="px-2 py-1 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-400 w-28"
+                class="px-2 py-1 text-sm border border-pink-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-pink-200 w-28"
                 autofocus
               />
               <button
                 @click="saveEditName"
-                class="text-xs px-2.5 py-1 bg-slate-900 text-white rounded-lg hover:bg-slate-700 active:scale-95 transition cursor-pointer"
+                class="text-xs px-2.5 py-1 bg-pink-400 text-white rounded-lg hover:bg-pink-500 active:scale-95 transition cursor-pointer"
               >
                 保存
               </button>
@@ -971,7 +1246,6 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
               <button
                 @click="startEditName"
                 class="text-xs text-slate-400 hover:text-slate-600 transition cursor-pointer"
-                title="修改昵称"
               >
                 改名
               </button>
@@ -982,7 +1256,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
 
           <button
             @click="exportBackup"
-            class="text-xs px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 active:scale-95 transition cursor-pointer"
+            class="text-xs px-3 py-1.5 rounded-lg border border-sky-100 bg-white text-slate-600 hover:bg-sky-50 active:scale-95 transition cursor-pointer"
             title="导出 JSON 备份"
           >
             备份
@@ -990,7 +1264,7 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
 
           <button
             @click="switchMember"
-            class="text-xs px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 active:scale-95 transition cursor-pointer"
+            class="text-xs px-3 py-1.5 rounded-lg border border-pink-100 bg-white text-slate-600 hover:bg-pink-50 active:scale-95 transition cursor-pointer"
           >
             切换身份
           </button>
@@ -1001,558 +1275,820 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
       <Transition name="toast">
         <div
           v-if="showToast"
-          class="fixed bottom-6 right-6 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg"
+          class="fixed bottom-6 right-6 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 text-white text-sm font-medium shadow-lg"
         >
-          <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-          </svg>
+          <span class="w-2 h-2 rounded-full bg-orange-400"></span>
           <span>{{ toastMessage }}</span>
         </div>
       </Transition>
 
-      <!-- 主内容区 -->
-      <main class="flex-1 max-w-6xl w-full mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <!-- 收到对方的戳一戳提醒横幅 -->
-        <Transition name="fade">
-          <div
-            v-if="myUnreadPoke"
-            class="lg:col-span-12 bg-gradient-to-r from-rose-50 to-pink-50 border border-rose-200/80 rounded-2xl px-5 py-3 flex items-center justify-between shadow-xs"
+      <!-- 主体：左侧任务栏 + 右侧内容区 -->
+      <div class="flex-1 flex max-w-7xl w-full mx-auto">
+        <!-- 左侧任务栏 -->
+        <aside class="w-44 shrink-0 p-4 border-r border-pink-100/70 bg-white/50 backdrop-blur-xs flex flex-col gap-1.5">
+          <button
+            v-for="item in navItems"
+            :key="item.id"
+            @click="activeTab = item.id"
+            :class="[
+              activeTab === item.id
+                ? 'bg-gradient-to-r from-pink-100 to-sky-100 text-slate-900 font-semibold shadow-2xs border border-pink-200/60'
+                : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 border border-transparent',
+              'flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm transition-all duration-150 cursor-pointer text-left',
+            ]"
           >
-            <div class="flex items-center gap-2.5 text-sm text-rose-700">
-              <span class="text-base">💕</span>
-              <span>
-                <strong class="font-semibold">{{ myUnreadPoke.fromName }}</strong>
-                戳了戳你：今天记得一起动一动哦！
-              </span>
-            </div>
-            <button
-              @click="dismissPoke"
-              class="text-xs px-3 py-1 rounded-lg bg-white text-rose-600 border border-rose-200 hover:bg-rose-100 transition cursor-pointer"
+            <span class="text-base">{{ item.icon }}</span>
+            <span>{{ item.label }}</span>
+          </button>
+        </aside>
+
+        <!-- 右侧内容区 -->
+        <main class="flex-1 p-6 overflow-y-auto">
+          <!-- 发现新版本自动更新横幅 -->
+          <Transition name="fade">
+            <div
+              v-if="availableUpdate"
+              class="mb-4 bg-gradient-to-r from-sky-50 to-pink-50 border border-sky-200 rounded-2xl px-5 py-3 flex items-center justify-between shadow-xs"
             >
-              知道啦
-            </button>
-          </div>
-        </Transition>
-        <!-- 左侧：快速录入/计划 + 运动清单 -->
-        <section class="lg:col-span-7 flex flex-col gap-6">
-          <!-- 快速打卡 / 制定计划卡片 -->
-          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6">
-            <div class="flex items-center justify-between mb-4">
-              <div class="inline-flex bg-slate-100 p-1 rounded-xl">
-                <button
-                  @click="entryMode = 'log'"
-                  :class="[
-                    entryMode === 'log' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-700',
-                    'px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer',
-                  ]"
-                >
-                  快速打卡
-                </button>
-                <button
-                  @click="entryMode = 'plan'"
-                  :class="[
-                    entryMode === 'plan' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-700',
-                    'px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer',
-                  ]"
-                >
-                  制定计划
-                </button>
-              </div>
-
-              <div class="flex items-center gap-2">
-                <button
-                  @click="showTemplateModal = true"
-                  class="text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition cursor-pointer"
-                >
-                  计划模版
-                </button>
-                <button
-                  @click="openExerciseModal"
-                  class="text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 transition cursor-pointer"
-                >
-                  管理动作
-                </button>
-              </div>
-            </div>
-
-            <!-- 个人专属动作快捷标签 -->
-            <div class="flex flex-wrap gap-2 mb-5">
+              <span class="text-sm text-slate-700">
+                🎉 发现新版本 <strong class="text-sky-600">v{{ availableUpdate.version }}</strong>，点击即可自动更新
+              </span>
               <button
-                v-for="ex in myExercises"
-                :key="ex.id"
-                @click="chooseExercise(ex)"
-                :class="[
-                  selectedExerciseId === ex.id
-                    ? 'bg-rose-500 text-white border-rose-500 shadow-xs shadow-rose-200'
-                    : 'bg-rose-50/40 text-slate-600 border-rose-100 hover:bg-rose-50',
-                  'px-3 py-1.5 rounded-xl text-xs font-medium border transition-all duration-150 active:scale-95 cursor-pointer',
-                ]"
+                @click="installAppUpdate"
+                :disabled="isUpdating"
+                class="text-xs px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-sky-400 to-pink-400 text-white font-medium hover:from-sky-500 hover:to-pink-500 transition cursor-pointer disabled:opacity-60"
               >
-                {{ ex.name }}
+                {{ isUpdating ? '正在更新...' : '立即更新' }}
               </button>
             </div>
-
-            <!-- 数值与提交 -->
-            <div class="grid grid-cols-12 gap-3 items-end">
-              <div class="col-span-4">
-                <label class="block text-xs text-slate-500 mb-1">
-                  数量 ({{ selectedExercise?.unit }})
-                </label>
-                <input
-                  ref="valueInputRef"
-                  v-model.number="inputValue"
-                  @keyup.enter="submitEntry"
-                  type="number"
-                  min="1"
-                  class="w-full px-3 py-2 text-sm font-semibold border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition"
-                />
+          </Transition>
+          <!-- 收到对方的戳一戳提醒横幅 -->
+          <Transition name="fade">
+            <div
+              v-if="myUnreadPoke"
+              class="mb-6 bg-gradient-to-r from-pink-50 to-sky-50 border border-pink-200/80 rounded-2xl px-5 py-3 flex items-center justify-between shadow-xs"
+            >
+              <div class="flex items-center gap-2.5 text-sm text-slate-700">
+                <span class="text-base">💕</span>
+                <span>
+                  <strong class="font-semibold text-pink-600">{{ myUnreadPoke.fromName }}</strong>
+                  戳了戳你：今天记得一起动一动哦！
+                </span>
               </div>
+              <button
+                @click="dismissPoke"
+                class="text-xs px-3 py-1 rounded-lg bg-white text-pink-500 border border-pink-200 hover:bg-pink-50 transition cursor-pointer"
+              >
+                知道啦
+              </button>
+            </div>
+          </Transition>
 
-              <div class="col-span-3">
-                <label class="block text-xs text-slate-500 mb-1">组数</label>
-                <input
-                  v-model.number="inputSets"
-                  @keyup.enter="submitEntry"
-                  type="number"
-                  min="1"
-                  class="w-full px-3 py-2 text-sm font-semibold border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-400 transition"
-                />
+          <!-- 1. 首页 -->
+          <div v-if="activeTab === 'home'" class="space-y-6">
+            <div class="bg-white/90 rounded-2xl border border-pink-100 p-6 shadow-xs flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 class="text-lg font-bold text-slate-900">欢迎回来，{{ currentMember.name }}</h2>
+                <p class="text-xs text-slate-500 mt-1">今天也要和 {{ partnerMember?.name }} 一起好好生活呀</p>
               </div>
-
-              <div class="col-span-5 flex gap-2">
-                <button
-                  @click="addQuickValue(5)"
-                  class="px-2.5 py-2 text-xs font-medium rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 active:scale-95 transition cursor-pointer"
-                >
-                  +5
+              <div class="flex items-center gap-4 text-xs">
+                <button @click="activeTab = 'sport'" class="px-3 py-1.5 rounded-xl bg-sky-50 text-sky-600 font-medium hover:bg-sky-100 transition cursor-pointer">
+                  ⚡ 运动 {{ totalSportCount }} 次
                 </button>
-                <button
-                  @click="addQuickValue(10)"
-                  class="px-2.5 py-2 text-xs font-medium rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 active:scale-95 transition cursor-pointer"
-                >
-                  +10
-                </button>
-                <button
-                  @click="submitEntry"
-                  class="flex-1 py-2 px-4 rounded-xl bg-gradient-to-r from-rose-500 to-pink-500 text-white text-sm font-medium hover:from-rose-600 hover:to-pink-600 active:scale-95 transition-all shadow-xs shadow-rose-200 cursor-pointer"
-                >
-                  {{ entryMode === 'log' ? '记录' : '加计划' }}
+                <button @click="activeTab = 'reading'" class="px-3 py-1.5 rounded-xl bg-pink-50 text-pink-600 font-medium hover:bg-pink-100 transition cursor-pointer">
+                  📖 阅读 {{ totalReadingCount }} 篇
                 </button>
               </div>
             </div>
 
-            <input
-              v-if="entryMode === 'log'"
-              v-model="inputNote"
-              @keyup.enter="submitEntry"
-              type="text"
-              placeholder="可选备注（如：状态不错、微喘）..."
-              class="mt-3 w-full px-3 py-2 text-xs border border-slate-200/80 rounded-xl bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10 transition"
-            />
+            <!-- 当天、当周、当月、当年汇总卡片 -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div
+                v-for="card in homeSummaryCards"
+                :key="card.label"
+                class="bg-white/90 rounded-2xl border border-sky-100 p-4 shadow-xs"
+              >
+                <div class="text-xs font-medium text-slate-400">{{ card.label }}</div>
+                <div class="mt-2 flex items-baseline justify-between">
+                  <span class="text-lg font-bold text-sky-500">{{ card.sport }} <span class="text-[11px] font-normal text-slate-400">次运动</span></span>
+                  <span class="text-sm font-bold text-pink-500">¥{{ card.finance }}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 多维度趋势图表（支持切换其他周/月/年） -->
+            <div class="bg-white/90 rounded-2xl border border-pink-100 p-6 shadow-xs">
+              <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+                <div class="flex items-center gap-3">
+                  <h3 class="text-base font-semibold text-slate-900">运动与消费趋势</h3>
+                  <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-xs">
+                    <button
+                      @click="homeChartMode = 'week'"
+                      :class="[homeChartMode === 'week' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500', 'px-2.5 py-1 rounded-md transition cursor-pointer']"
+                    >
+                      周
+                    </button>
+                    <button
+                      @click="homeChartMode = 'month'"
+                      :class="[homeChartMode === 'month' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500', 'px-2.5 py-1 rounded-md transition cursor-pointer']"
+                    >
+                      月
+                    </button>
+                    <button
+                      @click="homeChartMode = 'year'"
+                      :class="[homeChartMode === 'year' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500', 'px-2.5 py-1 rounded-md transition cursor-pointer']"
+                    >
+                      年
+                    </button>
+                  </div>
+                </div>
+
+                <div class="flex items-center gap-2">
+                  <button
+                    @click="shiftHomeAnchor(-1)"
+                    class="px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
+                  >
+                    &larr;
+                  </button>
+                  <span class="text-xs font-semibold text-slate-700 min-w-24 text-center">
+                    {{ homeAnchorLabel }}
+                  </span>
+                  <button
+                    @click="shiftHomeAnchor(1)"
+                    class="px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg transition cursor-pointer"
+                  >
+                    &rarr;
+                  </button>
+                </div>
+              </div>
+
+              <!-- 双色柱状图 -->
+              <div class="h-44 flex items-end gap-1.5 pt-4 border-b border-slate-100">
+                <div
+                  v-for="bar in homeChartBars"
+                  :key="bar.label"
+                  class="flex-1 h-full flex flex-col items-center justify-end group"
+                  :title="`${bar.label}：运动 ${bar.sport} 次，消费 ¥${bar.finance}`"
+                >
+                  <div class="w-full flex items-end justify-center gap-0.5 h-36">
+                    <div
+                      class="w-2.5 max-w-[45%] rounded-t-sm bg-sky-300 group-hover:bg-sky-400 transition-all duration-300"
+                      :style="{ height: `${Math.max(bar.sport > 0 ? 8 : 2, bar.sportPct)}%` }"
+                    ></div>
+                    <div
+                      class="w-2.5 max-w-[45%] rounded-t-sm bg-pink-300 group-hover:bg-pink-400 transition-all duration-300"
+                      :style="{ height: `${Math.max(bar.finance > 0 ? 8 : 2, bar.financePct)}%` }"
+                    ></div>
+                  </div>
+                </div>
+              </div>
+              <div class="flex gap-1.5 mt-1.5 text-center">
+                <span
+                  v-for="bar in homeChartBars"
+                  :key="bar.label"
+                  class="flex-1 text-[10px] text-slate-400 truncate"
+                >
+                  {{ bar.label }}
+                </span>
+              </div>
+
+              <div class="mt-3 flex items-center justify-end gap-4 text-[11px] text-slate-400">
+                <span class="flex items-center gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-xs bg-sky-300 inline-block"></span>运动次数
+                </span>
+                <span class="flex items-center gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-xs bg-pink-300 inline-block"></span>消费金额
+                </span>
+              </div>
+            </div>
           </div>
 
-          <!-- 运动计划清单 -->
-          <div v-if="myDatePlans.length > 0" class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6">
-            <div class="flex items-center justify-between mb-3">
-              <h2 class="text-sm font-semibold text-slate-900">
-                {{ isToday ? '今日计划' : `${selectedDate} 计划` }}
-              </h2>
-              <div class="flex items-center gap-2">
-                <button
-                  @click="completeAllPlans"
-                  class="text-xs px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
-                >
-                  全部完成
-                </button>
-                <button
-                  @click="clearDatePlans"
-                  class="text-xs px-2 py-0.5 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-50 transition cursor-pointer"
-                >
-                  清空
-                </button>
-              </div>
-            </div>
+          <!-- 2. 运动模块 -->
+          <div v-else-if="activeTab === 'sport'" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <!-- 左侧：快速录入/计划 + 运动清单 -->
+            <section class="lg:col-span-7 flex flex-col gap-6">
+              <div class="bg-white/90 rounded-2xl border border-sky-100 shadow-xs p-6">
+                <div class="flex items-center justify-between mb-4">
+                  <div class="inline-flex bg-sky-50/80 p-1 rounded-xl">
+                    <button
+                      @click="entryMode = 'log'"
+                      :class="[
+                        entryMode === 'log' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-700',
+                        'px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer',
+                      ]"
+                    >
+                      快速打卡
+                    </button>
+                    <button
+                      @click="entryMode = 'plan'"
+                      :class="[
+                        entryMode === 'plan' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-700',
+                        'px-3 py-1 text-xs font-semibold rounded-lg transition cursor-pointer',
+                      ]"
+                    >
+                      制定计划
+                    </button>
+                  </div>
 
-            <TransitionGroup name="list" tag="ul" class="space-y-2">
-              <li
-                v-for="plan in myDatePlans"
-                :key="plan.id"
-                class="group flex items-center justify-between p-3 rounded-xl border border-slate-100 bg-slate-50/60 hover:bg-white hover:border-slate-200 transition-all"
-              >
-                <button
-                  @click="completePlan(plan)"
-                  :disabled="plan.completed"
-                  class="flex items-center gap-3 text-left flex-1 cursor-pointer disabled:cursor-default"
-                >
-                  <span
+                  <div class="flex items-center gap-2">
+                    <button
+                      @click="showTemplateModal = true"
+                      class="text-xs px-2.5 py-1 rounded-lg bg-pink-50 text-pink-600 hover:bg-pink-100 transition cursor-pointer"
+                    >
+                      计划模版
+                    </button>
+                    <button
+                      @click="openExerciseModal"
+                      class="text-xs px-2.5 py-1 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 transition cursor-pointer"
+                    >
+                      管理动作
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 个人专属动作快捷标签 -->
+                <div class="flex flex-wrap gap-2 mb-5">
+                  <button
+                    v-for="ex in myExercises"
+                    :key="ex.id"
+                    @click="chooseExercise(ex)"
                     :class="[
-                      plan.completed
-                        ? 'bg-emerald-500 border-emerald-500 text-white'
-                        : 'border-slate-300 bg-white group-hover:border-slate-500',
-                      'w-5 h-5 rounded-md border flex items-center justify-center transition-colors',
+                      selectedExerciseId === ex.id
+                        ? 'bg-gradient-to-r from-pink-400 to-sky-400 text-white border-transparent shadow-xs'
+                        : 'bg-pink-50/40 text-slate-600 border-pink-100 hover:bg-pink-50',
+                      'px-3 py-1.5 rounded-xl text-xs font-medium border transition-all duration-150 active:scale-95 cursor-pointer',
                     ]"
                   >
-                    <svg v-if="plan.completed" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-                    </svg>
-                  </span>
-                  <span :class="[plan.completed ? 'line-through text-slate-400' : 'text-slate-800', 'text-sm font-medium']">
-                    {{ plan.exerciseName }} · {{ plan.value }} {{ plan.unit }}
-                    <template v-if="plan.sets > 1"> &times; {{ plan.sets }} 组</template>
-                  </span>
-                </button>
-
-                <button
-                  @click="deletePlan(plan.id)"
-                  class="opacity-0 group-hover:opacity-100 text-xs text-slate-400 hover:text-rose-500 px-2 py-1 rounded-md hover:bg-rose-50 transition-all cursor-pointer"
-                >
-                  移除
-                </button>
-              </li>
-            </TransitionGroup>
-          </div>
-
-          <!-- 运动记录清单 -->
-          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 flex-1">
-            <div class="flex items-center justify-between mb-4">
-              <h2 class="text-base font-semibold text-slate-900">
-                {{ isToday ? '今日清单' : `${selectedDate} 清单` }} ({{ currentMember.name }})
-              </h2>
-              <span class="text-xs text-slate-400">共 {{ myDateLogs.length }} 项</span>
-            </div>
-
-            <div v-if="myDateLogs.length === 0" class="py-12 text-center text-slate-400">
-              <p class="text-sm">该日期还没有运动记录，快在上方添加吧！</p>
-            </div>
-
-            <TransitionGroup name="list" tag="ul" class="space-y-2.5">
-              <li
-                v-for="log in myDateLogs"
-                :key="log.id"
-                class="group p-3.5 rounded-xl border border-slate-100 bg-slate-50/60 hover:bg-white hover:border-slate-200 hover:shadow-xs transition-all duration-150"
-              >
-                <div v-if="editingLogId === log.id" class="flex flex-wrap items-center gap-2">
-                  <span class="text-sm font-semibold text-slate-800 mr-1">{{ log.exerciseName }}</span>
-                  <input
-                    v-model.number="editLogValue"
-                    @keyup.enter="saveEditLog(log.id)"
-                    type="number"
-                    min="1"
-                    class="w-20 px-2 py-1 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
-                  />
-                  <span class="text-xs text-slate-500">{{ log.unit }}</span>
-                  <input
-                    v-model.number="editLogSets"
-                    @keyup.enter="saveEditLog(log.id)"
-                    type="number"
-                    min="1"
-                    class="w-14 px-2 py-1 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
-                  />
-                  <span class="text-xs text-slate-500">组</span>
-                  <input
-                    v-model="editLogNote"
-                    @keyup.enter="saveEditLog(log.id)"
-                    type="text"
-                    placeholder="备注"
-                    class="flex-1 min-w-24 px-2 py-1 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-slate-500"
-                  />
-                  <button
-                    @click="saveEditLog(log.id)"
-                    class="text-xs px-2.5 py-1 bg-slate-900 text-white rounded-lg hover:bg-slate-700 cursor-pointer"
-                  >
-                    保存
-                  </button>
-                  <button
-                    @click="cancelEditLog"
-                    class="text-xs px-2 py-1 text-slate-500 hover:text-slate-700 cursor-pointer"
-                  >
-                    取消
+                    {{ ex.name }}
                   </button>
                 </div>
 
-                <div v-else class="flex items-center justify-between">
-                  <div class="flex items-center gap-3">
-                    <span
+                <div class="grid grid-cols-12 gap-3 items-end">
+                  <div class="col-span-4">
+                    <label class="block text-xs text-slate-500 mb-1">
+                      数量 ({{ selectedExercise?.unit }})
+                    </label>
+                    <input
+                      ref="valueInputRef"
+                      v-model.number="inputValue"
+                      @keyup.enter="submitEntry"
+                      type="number"
+                      min="1"
+                      class="w-full px-3 py-2 text-sm font-semibold border border-sky-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-200 transition"
+                    />
+                  </div>
+
+                  <div class="col-span-3">
+                    <label class="block text-xs text-slate-500 mb-1">组数</label>
+                    <input
+                      v-model.number="inputSets"
+                      @keyup.enter="submitEntry"
+                      type="number"
+                      min="1"
+                      class="w-full px-3 py-2 text-sm font-semibold border border-sky-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-200 transition"
+                    />
+                  </div>
+
+                  <div class="col-span-5 flex gap-2">
+                    <button
+                      @click="addQuickValue(5)"
+                      class="px-2.5 py-2 text-xs font-medium rounded-xl bg-sky-50 text-sky-600 hover:bg-sky-100 active:scale-95 transition cursor-pointer"
+                    >
+                      +5
+                    </button>
+                    <button
+                      @click="addQuickValue(10)"
+                      class="px-2.5 py-2 text-xs font-medium rounded-xl bg-pink-50 text-pink-600 hover:bg-pink-100 active:scale-95 transition cursor-pointer"
+                    >
+                      +10
+                    </button>
+                    <button
+                      @click="submitEntry"
+                      class="flex-1 py-2 px-4 rounded-xl bg-gradient-to-r from-pink-400 to-sky-400 text-white text-sm font-medium hover:from-pink-500 hover:to-sky-500 active:scale-95 transition-all shadow-xs cursor-pointer"
+                    >
+                      {{ entryMode === 'log' ? '记录' : '加计划' }}
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  v-if="entryMode === 'log'"
+                  v-model="inputNote"
+                  @keyup.enter="submitEntry"
+                  type="text"
+                  placeholder="可选备注（如：状态不错、微喘）..."
+                  class="mt-3 w-full px-3 py-2 text-xs border border-pink-100 rounded-xl bg-pink-50/30 focus:bg-white focus:outline-none focus:ring-2 focus:ring-pink-100 transition"
+                />
+              </div>
+
+              <!-- 运动计划清单（已完成用橙色，支持取消打钩） -->
+              <div v-if="myDatePlans.length > 0" class="bg-white/90 rounded-2xl border border-pink-100 shadow-xs p-6">
+                <div class="flex items-center justify-between mb-3">
+                  <h2 class="text-sm font-semibold text-slate-900">
+                    {{ isToday ? '今日计划' : `${selectedDate} 计划` }}
+                  </h2>
+                  <div class="flex items-center gap-2">
+                    <button
+                      @click="completeAllPlans"
+                      class="text-xs px-2 py-0.5 rounded-md bg-orange-50 text-orange-600 hover:bg-orange-100 transition cursor-pointer"
+                    >
+                      全部完成
+                    </button>
+                    <button
+                      @click="clearDatePlans"
+                      class="text-xs px-2 py-0.5 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-50 transition cursor-pointer"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+
+                <TransitionGroup name="list" tag="ul" class="space-y-2">
+                  <li
+                    v-for="plan in myDatePlans"
+                    :key="plan.id"
+                    :class="[
+                      plan.completed ? 'bg-orange-50/70 border-orange-200/80' : 'bg-slate-50/60 border-slate-100 hover:bg-white',
+                      'group flex items-center justify-between p-3 rounded-xl border transition-all',
+                    ]"
+                  >
+                    <button
+                      @click="togglePlan(plan)"
+                      class="flex items-center gap-3 text-left flex-1 cursor-pointer"
+                      :title="plan.completed ? '点击取消完成' : '点击完成打卡'"
+                    >
+                      <span
+                        :class="[
+                          plan.completed
+                            ? 'bg-orange-400 border-orange-400 text-white'
+                            : 'border-sky-300 bg-white group-hover:border-pink-400',
+                          'w-5 h-5 rounded-md border flex items-center justify-center transition-colors',
+                        ]"
+                      >
+                        <svg v-if="plan.completed" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                      </span>
+                      <span :class="[plan.completed ? 'line-through text-orange-600/80' : 'text-slate-800', 'text-sm font-medium']">
+                        {{ plan.exerciseName }} · {{ plan.value }} {{ plan.unit }}
+                        <template v-if="plan.sets > 1"> &times; {{ plan.sets }} 组</template>
+                      </span>
+                    </button>
+
+                    <button
+                      @click="deletePlan(plan.id)"
+                      class="opacity-0 group-hover:opacity-100 text-xs text-slate-400 hover:text-rose-500 px-2 py-1 rounded-md hover:bg-rose-50 transition-all cursor-pointer"
+                    >
+                      移除
+                    </button>
+                  </li>
+                </TransitionGroup>
+              </div>
+
+              <!-- 运动记录清单 -->
+              <div class="bg-white/90 rounded-2xl border border-sky-100 shadow-xs p-6 flex-1">
+                <div class="flex items-center justify-between mb-4">
+                  <h2 class="text-base font-semibold text-slate-900">
+                    {{ isToday ? '今日清单' : `${selectedDate} 清单` }} ({{ currentMember.name }})
+                  </h2>
+                  <span class="text-xs text-slate-400">共 {{ myDateLogs.length }} 项</span>
+                </div>
+
+                <div v-if="myDateLogs.length === 0" class="py-12 text-center text-slate-400">
+                  <p class="text-sm">该日期还没有运动记录，快在上方添加吧！</p>
+                </div>
+
+                <TransitionGroup name="list" tag="ul" class="space-y-2.5">
+                  <li
+                    v-for="log in myDateLogs"
+                    :key="log.id"
+                    class="group p-3.5 rounded-xl border border-slate-100 bg-slate-50/60 hover:bg-white hover:border-pink-100 hover:shadow-xs transition-all duration-150"
+                  >
+                    <div v-if="editingLogId === log.id" class="flex flex-wrap items-center gap-2">
+                      <span class="text-sm font-semibold text-slate-800 mr-1">{{ log.exerciseName }}</span>
+                      <input
+                        v-model.number="editLogValue"
+                        @keyup.enter="saveEditLog(log.id)"
+                        type="number"
+                        min="1"
+                        class="w-20 px-2 py-1 text-xs border border-slate-300 rounded-lg focus:outline-none"
+                      />
+                      <span class="text-xs text-slate-500">{{ log.unit }}</span>
+                      <input
+                        v-model.number="editLogSets"
+                        @keyup.enter="saveEditLog(log.id)"
+                        type="number"
+                        min="1"
+                        class="w-14 px-2 py-1 text-xs border border-slate-300 rounded-lg focus:outline-none"
+                      />
+                      <span class="text-xs text-slate-500">组</span>
+                      <input
+                        v-model="editLogNote"
+                        @keyup.enter="saveEditLog(log.id)"
+                        type="text"
+                        placeholder="备注"
+                        class="flex-1 min-w-24 px-2 py-1 text-xs border border-slate-300 rounded-lg focus:outline-none"
+                      />
+                      <button
+                        @click="saveEditLog(log.id)"
+                        class="text-xs px-2.5 py-1 bg-sky-400 text-white rounded-lg hover:bg-sky-500 cursor-pointer"
+                      >
+                        保存
+                      </button>
+                      <button
+                        @click="cancelEditLog"
+                        class="text-xs px-2 py-1 text-slate-500 hover:text-slate-700 cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+
+                    <div v-else class="flex items-center justify-between">
+                      <div class="flex items-center gap-3">
+                        <span
+                          :class="[
+                            getCategoryStyle(log.category),
+                            'text-[11px] font-medium px-2 py-0.5 rounded-md border',
+                          ]"
+                        >
+                          {{ log.category }}
+                        </span>
+                        <div>
+                          <div class="text-sm font-semibold text-slate-800 flex items-center gap-2">
+                            <span>{{ log.exerciseName }}</span>
+                            <span class="text-slate-500 font-normal">
+                              {{ log.value }} {{ log.unit }}
+                              <template v-if="log.sets > 1"> &times; {{ log.sets }} 组</template>
+                            </span>
+                            <span
+                              v-if="log.likedByPartner"
+                              class="text-[11px] px-1.5 py-0.5 rounded-full bg-pink-50 text-pink-500 font-medium"
+                            >
+                              ❤️ {{ partnerMember?.name }} 赞了
+                            </span>
+                          </div>
+                          <p v-if="log.note" class="text-xs text-slate-400 mt-0.5">{{ log.note }}</p>
+                        </div>
+                      </div>
+
+                      <div class="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-all">
+                        <button
+                          @click="startEditLog(log)"
+                          class="text-xs text-slate-400 hover:text-slate-700 px-2 py-1 rounded-md hover:bg-slate-100 cursor-pointer"
+                        >
+                          修改
+                        </button>
+                        <button
+                          @click="deleteLog(log.id)"
+                          class="text-xs text-slate-400 hover:text-rose-500 px-2 py-1 rounded-md hover:bg-rose-50 cursor-pointer"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                </TransitionGroup>
+              </div>
+            </section>
+
+            <!-- 右侧：双人看板与热力图 -->
+            <aside class="lg:col-span-5 flex flex-col gap-6">
+              <div class="bg-white/90 rounded-2xl border border-pink-100 shadow-xs p-6">
+                <h2 class="text-base font-semibold text-slate-900 mb-4">
+                  {{ isToday ? '双人今日对比' : `${selectedDate} 对比` }}
+                </h2>
+
+                <div class="flex items-center justify-between text-sm mb-2">
+                  <div class="flex items-center gap-2">
+                    <span :class="[currentMember.color, 'w-2.5 h-2.5 rounded-full']"></span>
+                    <span class="font-medium text-slate-700">{{ currentMember.name }}</span>
+                    <span class="font-bold text-slate-900">{{ myDateCount }} 项</span>
+                    <span class="text-[11px] px-1.5 py-0.5 rounded-full bg-pink-50 text-pink-500 font-medium">
+                      连续打卡 {{ myStreak }} 天
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="text-[11px] px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-600 font-medium">
+                      连续打卡 {{ partnerStreak }} 天
+                    </span>
+                    <span class="font-bold text-slate-900">{{ partnerDateCount }} 项</span>
+                    <span class="font-medium text-slate-700">{{ partnerMember?.name }}</span>
+                    <span :class="[partnerMember?.color, 'w-2.5 h-2.5 rounded-full']"></span>
+                  </div>
+                </div>
+
+                <div class="h-3 w-full rounded-full bg-slate-100 overflow-hidden flex">
+                  <div
+                    :class="[currentMember.color, 'h-full transition-all duration-500 ease-out']"
+                    :style="{ width: `${myProgressPercent}%` }"
+                  ></div>
+                  <div
+                    :class="[partnerMember?.color, 'h-full transition-all duration-500 ease-out flex-1']"
+                  ></div>
+                </div>
+
+                <div class="mt-5 pt-4 border-t border-slate-100">
+                  <h3 class="text-xs font-medium text-slate-400 mb-2.5">
+                    {{ partnerMember?.name }} 的{{ isToday ? '今日' : '当日' }}动态
+                  </h3>
+                  <div v-if="partnerDateLogs.length === 0" class="flex items-center justify-between py-2">
+                    <span class="text-xs text-slate-400">TA 该日还没有打卡记录</span>
+                    <button
+                      v-if="isToday"
+                      @click="pokePartner"
+                      class="text-xs px-2.5 py-1 rounded-lg bg-pink-50 text-pink-600 border border-pink-200 hover:bg-pink-100 active:scale-95 transition cursor-pointer"
+                    >
+                      👆 戳一下 {{ partnerMember?.name }}
+                    </button>
+                  </div>
+                  <ul v-else class="space-y-1.5">
+                    <li
+                      v-for="log in partnerDateLogs.slice(0, 6)"
+                      :key="log.id"
+                      class="text-xs text-slate-600 flex items-center justify-between bg-slate-50 px-3 py-2 rounded-lg"
+                    >
+                      <span class="font-medium text-slate-800">{{ log.exerciseName }}</span>
+                      <div class="flex items-center gap-2 text-slate-500">
+                        <span>{{ log.value }}{{ log.unit }} &times; {{ log.sets }}组</span>
+                        <span class="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-700">
+                          总数 {{ log.value * log.sets }} {{ log.unit }}
+                        </span>
+                        <button
+                          @click="toggleLikeLog(log.id)"
+                          :class="[
+                            log.likedByPartner ? 'text-pink-500 scale-110' : 'text-slate-300 hover:text-pink-400',
+                            'transition-all duration-150 active:scale-125 cursor-pointer pl-1',
+                          ]"
+                        >
+                          {{ log.likedByPartner ? '❤️' : '🤍' }}
+                        </button>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- 双人月历活跃度 -->
+              <div class="bg-white/90 rounded-2xl border border-sky-100 shadow-xs p-6">
+                <div class="flex items-center justify-between mb-4">
+                  <h2 class="text-base font-semibold text-slate-900">双人活跃度</h2>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      @click="shiftMonth(-1)"
+                      class="px-2 py-0.5 text-xs text-slate-500 hover:bg-slate-100 rounded-md transition cursor-pointer"
+                    >
+                      &larr;
+                    </button>
+                    <span class="text-xs font-semibold text-slate-700 min-w-16 text-center">
+                      {{ currentMonthLabel }}
+                    </span>
+                    <button
+                      @click="shiftMonth(1)"
+                      class="px-2 py-0.5 text-xs text-slate-500 hover:bg-slate-100 rounded-md transition cursor-pointer"
+                    >
+                      &rarr;
+                    </button>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-7 gap-2 mb-2 text-center text-[11px] font-medium text-slate-400">
+                  <span>一</span>
+                  <span>二</span>
+                  <span>三</span>
+                  <span>四</span>
+                  <span>五</span>
+                  <span>六</span>
+                  <span>日</span>
+                </div>
+
+                <div class="grid grid-cols-7 gap-2">
+                  <template v-for="cell in calendarCells" :key="cell.key">
+                    <div v-if="cell.empty" class="aspect-square"></div>
+                    <button
+                      v-else
+                      @click="selectedDate = cell.date!"
+                      :title="`${cell.date}：${currentMember.name} ${cell.myCount}项，${partnerMember?.name} ${cell.partnerCount}项`"
                       :class="[
-                        getCategoryStyle(log.category),
-                        'text-[11px] font-medium px-2 py-0.5 rounded-md border',
+                        getDuoHeatmapColor(cell.myCount, cell.partnerCount),
+                        selectedDate === cell.date ? 'ring-2 ring-pink-400 ring-offset-1' : '',
+                        'aspect-square rounded-lg transition-all duration-200 hover:scale-110 cursor-pointer flex items-center justify-center text-xs',
                       ]"
                     >
-                      {{ log.category }}
-                    </span>
-                    <div>
-                      <div class="text-sm font-semibold text-slate-800 flex items-center gap-2">
-                        <span>{{ log.exerciseName }}</span>
-                        <span class="text-slate-500 font-normal">
-                          {{ log.value }} {{ log.unit }}
-                          <template v-if="log.sets > 1"> &times; {{ log.sets }} 组</template>
-                        </span>
-                        <span
-                          v-if="log.likedByPartner"
-                          class="text-[11px] px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-500 font-medium"
-                          title="对方给你点了赞"
-                        >
-                          ❤️ {{ partnerMember?.name }} 赞了
-                        </span>
-                      </div>
-                      <p v-if="log.note" class="text-xs text-slate-400 mt-0.5">{{ log.note }}</p>
+                      {{ cell.dayNum }}
+                    </button>
+                  </template>
+                </div>
+
+                <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end gap-3 text-[11px] text-slate-400">
+                  <span class="flex items-center gap-1">
+                    <span class="w-2.5 h-2.5 rounded-xs bg-slate-100 inline-block"></span>未运动
+                  </span>
+                  <span class="flex items-center gap-1">
+                    <span class="w-2.5 h-2.5 rounded-xs bg-emerald-200 inline-block"></span>单人运动
+                  </span>
+                  <span class="flex items-center gap-1">
+                    <span class="w-2.5 h-2.5 rounded-xs bg-emerald-400 inline-block"></span>双人打卡
+                  </span>
+                </div>
+              </div>
+
+              <!-- 运动量统计卡片 -->
+              <div class="bg-white/90 rounded-2xl border border-pink-100 shadow-xs p-6">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <h2 class="text-base font-semibold text-slate-900">运动量统计</h2>
+                  <div class="flex items-center gap-1.5">
+                    <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px]">
+                      <button
+                        @click="statsTarget = 'me'"
+                        :class="[
+                          statsTarget === 'me' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
+                          'px-2 py-0.5 rounded-md transition cursor-pointer',
+                        ]"
+                      >
+                        {{ currentMember.name }}
+                      </button>
+                      <button
+                        @click="statsTarget = 'partner'"
+                        :class="[
+                          statsTarget === 'partner' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
+                          'px-2 py-0.5 rounded-md transition cursor-pointer',
+                        ]"
+                      >
+                        {{ partnerMember?.name }}
+                      </button>
+                    </div>
+
+                    <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px]">
+                      <button
+                        @click="statsRange = 'today'"
+                        :class="[
+                          statsRange === 'today' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
+                          'px-2 py-0.5 rounded-md transition cursor-pointer',
+                        ]"
+                      >
+                        当日
+                      </button>
+                      <button
+                        @click="statsRange = 'month'"
+                        :class="[
+                          statsRange === 'month' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
+                          'px-2 py-0.5 rounded-md transition cursor-pointer',
+                        ]"
+                      >
+                        本月
+                      </button>
+                      <button
+                        @click="statsRange = 'all'"
+                        :class="[
+                          statsRange === 'all' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
+                          'px-2 py-0.5 rounded-md transition cursor-pointer',
+                        ]"
+                      >
+                        全部
+                      </button>
                     </div>
                   </div>
-
-                  <div class="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-all">
-                    <button
-                      @click="startEditLog(log)"
-                      class="text-xs text-slate-400 hover:text-slate-700 px-2 py-1 rounded-md hover:bg-slate-100 cursor-pointer"
-                    >
-                      修改
-                    </button>
-                    <button
-                      @click="deleteLog(log.id)"
-                      class="text-xs text-slate-400 hover:text-rose-500 px-2 py-1 rounded-md hover:bg-rose-50 cursor-pointer"
-                    >
-                      删除
-                    </button>
-                  </div>
                 </div>
-              </li>
-            </TransitionGroup>
+
+                <div v-if="volumeStats.length === 0" class="text-xs text-slate-400 py-4 text-center">
+                  该时间段内暂无运动记录
+                </div>
+                <ul v-else class="space-y-2">
+                  <li
+                    v-for="item in volumeStats"
+                    :key="`${item.name}-${item.unit}`"
+                    class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50/80 border border-slate-100 text-xs"
+                  >
+                    <div class="flex items-center gap-2">
+                      <span class="font-semibold text-slate-800">{{ item.name }}</span>
+                      <span class="text-slate-400">{{ item.count }}次打卡 · {{ item.totalSets }}组</span>
+                    </div>
+                    <span class="font-bold text-pink-500">
+                      {{ item.totalValue }} {{ item.unit }}
+                    </span>
+                  </li>
+                </ul>
+              </div>
+            </aside>
           </div>
-        </section>
 
-        <!-- 右侧：双人看板与热力图 -->
-        <aside class="lg:col-span-5 flex flex-col gap-6">
-          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6">
-            <h2 class="text-base font-semibold text-slate-900 mb-4">
-              {{ isToday ? '双人今日对比' : `${selectedDate} 对比` }}
-            </h2>
-
-            <div class="flex items-center justify-between text-sm mb-2">
-              <div class="flex items-center gap-2">
-                <span :class="[currentMember.color, 'w-2.5 h-2.5 rounded-full']"></span>
-                <span class="font-medium text-slate-700">{{ currentMember.name }}</span>
-                <span class="font-bold text-slate-900">{{ myDateCount }} 项</span>
-                <span class="text-[11px] px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-500 font-medium">
-                  连续打卡 {{ myStreak }} 天
-                </span>
+          <!-- 3. 阅读 / 旅行 / 佳肴 / 记账 轻量记录页 -->
+          <div v-else class="max-w-3xl space-y-6">
+            <!-- 记账专属：当日与本周消费统计 -->
+            <div v-if="activeTab === 'finance'" class="grid grid-cols-2 gap-4">
+              <div class="bg-white/90 rounded-2xl border border-emerald-100 p-5 shadow-xs">
+                <div class="text-xs text-slate-400">{{ selectedDate }} 当日消费</div>
+                <div class="mt-1 text-2xl font-bold text-emerald-600">¥{{ financeSelectedDateTotal }}</div>
               </div>
-              <div class="flex items-center gap-2">
-                <span class="text-[11px] px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-600 font-medium">
-                  连续打卡 {{ partnerStreak }} 天
-                </span>
-                <span class="font-bold text-slate-900">{{ partnerDateCount }} 项</span>
-                <span class="font-medium text-slate-700">{{ partnerMember?.name }}</span>
-                <span :class="[partnerMember?.color, 'w-2.5 h-2.5 rounded-full']"></span>
+              <div class="bg-white/90 rounded-2xl border border-emerald-100 p-5 shadow-xs">
+                <div class="text-xs text-slate-400">当前周消费</div>
+                <div class="mt-1 text-2xl font-bold text-teal-600">¥{{ financeSelectedWeekTotal }}</div>
               </div>
             </div>
 
-            <div class="h-3 w-full rounded-full bg-slate-100 overflow-hidden flex">
-              <div
-                :class="[currentMember.color, 'h-full transition-all duration-500 ease-out']"
-                :style="{ width: `${myProgressPercent}%` }"
-              ></div>
-              <div
-                :class="[partnerMember?.color, 'h-full transition-all duration-500 ease-out flex-1']"
-              ></div>
-            </div>
+            <div class="bg-white/90 rounded-2xl border border-slate-200/70 p-6 shadow-xs">
+              <h2 class="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
+                <span>{{ currentNavConfig.icon }}</span>
+                <span>{{ currentNavConfig.label }}记录</span>
+              </h2>
 
-            <div class="mt-5 pt-4 border-t border-slate-100">
-              <h3 class="text-xs font-medium text-slate-400 mb-2.5">
-                {{ partnerMember?.name }} 的{{ isToday ? '今日' : '当日' }}动态
-              </h3>
-              <div v-if="partnerDateLogs.length === 0" class="flex items-center justify-between py-2">
-                <span class="text-xs text-slate-400">TA 该日还没有打卡记录</span>
+              <!-- 记账专属：默认三餐快捷按钮 -->
+              <div v-if="activeTab === 'finance'" class="flex items-center gap-2 mb-3">
+                <span class="text-xs text-slate-400">默认项目：</span>
                 <button
-                  v-if="isToday"
-                  @click="pokePartner"
-                  class="text-xs px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 active:scale-95 transition cursor-pointer"
+                  v-for="item in financeQuickItems"
+                  :key="item"
+                  @click="chooseFinanceQuickItem(item)"
+                  :class="[
+                    lifeTitle === item
+                      ? 'bg-emerald-500 text-white border-emerald-500'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100',
+                    'px-3 py-1 rounded-lg text-xs font-medium border transition cursor-pointer',
+                  ]"
                 >
-                  👆 戳一下 {{ partnerMember?.name }}
+                  {{ item }}
                 </button>
               </div>
-              <ul v-else class="space-y-1.5">
-                <li
-                  v-for="log in partnerDateLogs.slice(0, 6)"
-                  :key="log.id"
-                  class="text-xs text-slate-600 flex items-center justify-between bg-slate-50 px-3 py-2 rounded-lg"
+
+              <div class="grid grid-cols-12 gap-3">
+                <input
+                  v-model="lifeTitle"
+                  @keyup.enter="addLifeRecord"
+                  type="text"
+                  :placeholder="activeTab === 'reading' ? '书名 / 文章...' : activeTab === 'travel' ? '目的地 / 景点...' : activeTab === 'food' ? '菜品 / 餐厅...' : '消费项目...'"
+                  class="col-span-5 px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-200"
+                />
+                <input
+                  v-model="lifeDetail"
+                  @keyup.enter="addLifeRecord"
+                  type="text"
+                  :placeholder="activeTab === 'finance' ? '备注...' : '感想 / 详情...'"
+                  class="col-span-5 px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-200"
+                />
+                <input
+                  v-if="activeTab === 'finance'"
+                  ref="lifeAmountInputRef"
+                  v-model.number="lifeAmount"
+                  @keyup.enter="addLifeRecord"
+                  type="number"
+                  placeholder="金额"
+                  class="col-span-2 px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-200"
+                />
+                <button
+                  @click="addLifeRecord"
+                  :class="[
+                    activeTab === 'finance' ? 'col-span-12' : 'col-span-2',
+                    'py-2 px-4 rounded-xl bg-gradient-to-r from-pink-400 to-sky-400 text-white text-sm font-medium hover:from-pink-500 hover:to-sky-500 active:scale-95 transition cursor-pointer',
+                  ]"
                 >
-                  <span class="font-medium text-slate-800">{{ log.exerciseName }}</span>
-                  <div class="flex items-center gap-2 text-slate-500">
-                    <span>{{ log.value }}{{ log.unit }} &times; {{ log.sets }}组</span>
-                    <span class="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-700">
-                      总数 {{ log.value * log.sets }} {{ log.unit }}
-                    </span>
-                    <button
-                      @click="toggleLikeLog(log.id)"
-                      :class="[
-                        log.likedByPartner ? 'text-rose-500 scale-110' : 'text-slate-300 hover:text-rose-400',
-                        'transition-all duration-150 active:scale-125 cursor-pointer pl-1',
-                      ]"
-                      :title="log.likedByPartner ? '取消比心' : '给 TA 比心'"
-                    >
-                      {{ log.likedByPartner ? '❤️' : '🤍' }}
-                    </button>
+                  记录
+                </button>
+              </div>
+            </div>
+
+            <div class="bg-white/90 rounded-2xl border border-slate-200/70 p-6 shadow-xs">
+              <div v-if="currentLifeRecords.length === 0" class="py-10 text-center text-sm text-slate-400">
+                还没有{{ currentNavConfig.label }}记录，快来记下第一笔吧！
+              </div>
+              <ul v-else class="space-y-2.5">
+                <li
+                  v-for="rec in currentLifeRecords"
+                  :key="rec.id"
+                  class="group flex items-center justify-between p-3.5 rounded-xl bg-slate-50/70 border border-slate-100"
+                >
+                  <div>
+                    <div class="text-sm font-semibold text-slate-800 flex items-center gap-2">
+                      <span>{{ rec.title }}</span>
+                      <span v-if="rec.amount !== undefined" class="text-orange-500 font-bold">
+                        ¥{{ rec.amount }}
+                      </span>
+                      <span class="text-[11px] text-slate-400 font-normal">
+                        {{ members.find((m) => m.key === rec.userKey)?.name }} · {{ rec.date }}
+                      </span>
+                    </div>
+                    <p v-if="rec.detail" class="text-xs text-slate-500 mt-0.5">{{ rec.detail }}</p>
                   </div>
+                  <button
+                    @click="deleteLifeRecord(rec.id)"
+                    class="opacity-0 group-hover:opacity-100 text-xs text-slate-400 hover:text-rose-500 px-2 py-1 rounded-md hover:bg-rose-50 transition cursor-pointer"
+                  >
+                    删除
+                  </button>
                 </li>
               </ul>
             </div>
           </div>
-
-          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6">
-            <div class="flex items-center justify-between mb-4">
-              <h2 class="text-base font-semibold text-slate-900">双人活跃度</h2>
-              <div class="flex items-center gap-1.5">
-                <button
-                  @click="shiftMonth(-1)"
-                  class="px-2 py-0.5 text-xs text-slate-500 hover:bg-slate-100 rounded-md transition cursor-pointer"
-                  title="上个月"
-                >
-                  &larr;
-                </button>
-                <span class="text-xs font-semibold text-slate-700 min-w-16 text-center">
-                  {{ currentMonthLabel }}
-                </span>
-                <button
-                  @click="shiftMonth(1)"
-                  class="px-2 py-0.5 text-xs text-slate-500 hover:bg-slate-100 rounded-md transition cursor-pointer"
-                  title="下个月"
-                >
-                  &rarr;
-                </button>
-              </div>
-            </div>
-
-            <!-- 星期表头 -->
-            <div class="grid grid-cols-7 gap-2 mb-2 text-center text-[11px] font-medium text-slate-400">
-              <span>一</span>
-              <span>二</span>
-              <span>三</span>
-              <span>四</span>
-              <span>五</span>
-              <span>六</span>
-              <span>日</span>
-            </div>
-
-            <!-- 按星期排版的月历格子 -->
-            <div class="grid grid-cols-7 gap-2">
-              <template v-for="cell in calendarCells" :key="cell.key">
-                <div v-if="cell.empty" class="aspect-square"></div>
-                <button
-                  v-else
-                  @click="selectedDate = cell.date!"
-                  :title="`${cell.date}：${currentMember.name} ${cell.myCount}项，${partnerMember?.name} ${cell.partnerCount}项`"
-                  :class="[
-                    getDuoHeatmapColor(cell.myCount, cell.partnerCount),
-                    selectedDate === cell.date ? 'ring-2 ring-rose-500 ring-offset-1' : '',
-                    'aspect-square rounded-lg transition-all duration-200 hover:scale-110 cursor-pointer flex items-center justify-center text-xs',
-                  ]"
-                >
-                  {{ cell.dayNum }}
-                </button>
-              </template>
-            </div>
-
-            <!-- 图例说明 -->
-            <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end gap-3 text-[11px] text-slate-400">
-              <span class="flex items-center gap-1">
-                <span class="w-2.5 h-2.5 rounded-xs bg-slate-100 inline-block"></span>未运动
-              </span>
-              <span class="flex items-center gap-1">
-                <span class="w-2.5 h-2.5 rounded-xs bg-emerald-200 inline-block"></span>单人运动
-              </span>
-              <span class="flex items-center gap-1">
-                <span class="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block"></span>双人打卡
-              </span>
-            </div>
-          </div>
-
-          <!-- 运动量统计卡片 -->
-          <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6">
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-              <h2 class="text-base font-semibold text-slate-900">运动量统计</h2>
-              <div class="flex items-center gap-1.5">
-                <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px]">
-                  <button
-                    @click="statsTarget = 'me'"
-                    :class="[
-                      statsTarget === 'me' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
-                      'px-2 py-0.5 rounded-md transition cursor-pointer',
-                    ]"
-                  >
-                    {{ currentMember.name }}
-                  </button>
-                  <button
-                    @click="statsTarget = 'partner'"
-                    :class="[
-                      statsTarget === 'partner' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
-                      'px-2 py-0.5 rounded-md transition cursor-pointer',
-                    ]"
-                  >
-                    {{ partnerMember?.name }}
-                  </button>
-                </div>
-
-                <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px]">
-                  <button
-                    @click="statsRange = 'today'"
-                    :class="[
-                      statsRange === 'today' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
-                      'px-2 py-0.5 rounded-md transition cursor-pointer',
-                    ]"
-                  >
-                    当日
-                  </button>
-                  <button
-                    @click="statsRange = 'month'"
-                    :class="[
-                      statsRange === 'month' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
-                      'px-2 py-0.5 rounded-md transition cursor-pointer',
-                    ]"
-                  >
-                    本月
-                  </button>
-                  <button
-                    @click="statsRange = 'all'"
-                    :class="[
-                      statsRange === 'all' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500',
-                      'px-2 py-0.5 rounded-md transition cursor-pointer',
-                    ]"
-                  >
-                    全部
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div v-if="volumeStats.length === 0" class="text-xs text-slate-400 py-4 text-center">
-              该时间段内暂无运动记录
-            </div>
-            <ul v-else class="space-y-2">
-              <li
-                v-for="item in volumeStats"
-                :key="`${item.name}-${item.unit}`"
-                class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50/80 border border-slate-100 text-xs"
-              >
-                <div class="flex items-center gap-2">
-                  <span class="font-semibold text-slate-800">{{ item.name }}</span>
-                  <span class="text-slate-400">{{ item.count }}次打卡 · {{ item.totalSets }}组</span>
-                </div>
-                <span class="font-bold text-rose-500">
-                  {{ item.totalValue }} {{ item.unit }}
-                </span>
-              </li>
-            </ul>
-          </div>
-        </aside>
-      </main>
+        </main>
+      </div>
 
       <!-- 动作库管理弹窗 -->
       <Transition name="fade">
         <div
           v-if="showExerciseModal"
-          class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
+          class="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-xs flex items-center justify-center p-4"
           @click.self="showExerciseModal = false"
         >
-          <div class="w-full max-w-lg bg-white rounded-2xl shadow-xl border border-slate-200 p-6 animate-pop-in">
+          <div class="w-full max-w-lg bg-white rounded-2xl shadow-xl border border-pink-100 p-6 animate-pop-in">
             <div class="flex items-center justify-between mb-4">
               <h3 class="text-base font-bold text-slate-900">
                 {{ currentMember.name }} 的专属动作库
@@ -1565,7 +2101,6 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
               </button>
             </div>
 
-            <!-- 新增/编辑表单 -->
             <div class="grid grid-cols-12 gap-2 mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200/70">
               <input
                 v-model="exFormName"
@@ -1605,14 +2140,13 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                 </button>
                 <button
                   @click="saveExerciseForm"
-                  class="text-xs px-3 py-1.5 bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                  class="text-xs px-3 py-1.5 bg-sky-400 text-white rounded-lg hover:bg-sky-500 cursor-pointer"
                 >
                   {{ editingExId ? '保存修改' : '添加动作' }}
                 </button>
               </div>
             </div>
 
-            <!-- 动作列表 -->
             <ul class="max-h-60 overflow-y-auto space-y-1.5">
               <li
                 v-for="ex in myExercises"
@@ -1647,10 +2181,10 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
       <Transition name="fade">
         <div
           v-if="showTemplateModal"
-          class="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
+          class="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-xs flex items-center justify-center p-4"
           @click.self="showTemplateModal = false"
         >
-          <div class="w-full max-w-lg bg-white rounded-2xl shadow-xl border border-slate-200 p-6 animate-pop-in">
+          <div class="w-full max-w-lg bg-white rounded-2xl shadow-xl border border-pink-100 p-6 animate-pop-in">
             <div class="flex items-center justify-between mb-4">
               <h3 class="text-base font-bold text-slate-900">运动计划模版</h3>
               <button
@@ -1661,7 +2195,6 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
               </button>
             </div>
 
-            <!-- 将当前日期计划存为模版 -->
             <div v-if="myDatePlans.length > 0" class="flex gap-2 mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200/70">
               <input
                 v-model="newTemplateName"
@@ -1672,25 +2205,24 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
               />
               <button
                 @click="saveCurrentPlansAsTemplate"
-                class="text-xs px-3 py-1.5 bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                class="text-xs px-3 py-1.5 bg-pink-400 text-white rounded-lg hover:bg-pink-500 cursor-pointer"
               >
                 存为模版
               </button>
             </div>
 
-            <!-- 模版列表 -->
             <ul class="max-h-72 overflow-y-auto space-y-2.5">
               <li
                 v-for="tpl in planTemplates"
                 :key="tpl.id"
-                class="p-3.5 rounded-xl border border-slate-200/80 hover:border-slate-300 transition"
+                class="p-3.5 rounded-xl border border-slate-200/80 hover:border-pink-200 transition"
               >
                 <div class="flex items-center justify-between mb-1.5">
                   <span class="text-sm font-semibold text-slate-800">{{ tpl.name }}</span>
                   <div class="flex items-center gap-2">
                     <button
                       @click="importTemplate(tpl)"
-                      class="text-xs px-2.5 py-1 bg-slate-900 text-white rounded-lg hover:bg-slate-700 cursor-pointer"
+                      class="text-xs px-2.5 py-1 bg-sky-400 text-white rounded-lg hover:bg-sky-500 cursor-pointer"
                     >
                       导入到 {{ selectedDate }}
                     </button>
