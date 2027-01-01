@@ -10,6 +10,7 @@ interface MemberProfile {
   name: string;
   color: string;
   ringColor: string;
+  avatar?: string;
 }
 
 type ExerciseCategory = "力量" | "有氧" | "核心" | "拉伸";
@@ -191,9 +192,77 @@ const exercisesByUser = ref<Record<"user_a" | "user_b", ExerciseItem[]>>({
 
 const planTemplates = ref<PlanTemplate[]>([...defaultTemplates]);
 
-// 改名状态
+// 改名与自定义头像状态
 const isEditingName = ref(false);
 const editingNameInput = ref("");
+const showAvatarModal = ref(false);
+const avatarColorOptions = [
+  "bg-sky-300",
+  "bg-pink-300",
+  "bg-violet-300",
+  "bg-emerald-300",
+  "bg-amber-300",
+  "bg-rose-400",
+];
+
+function saveMembersToStorage() {
+  localStorage.setItem(STORAGE_MEMBERS_KEY, JSON.stringify(members.value));
+  syncToCloud(STORAGE_MEMBERS_KEY, members.value);
+}
+
+function setAvatarColor(colorClass: string) {
+  if (!currentMember.value) return;
+  members.value = members.value.map((m) =>
+    m.key === currentMember.value?.key ? { ...m, color: colorClass, avatar: undefined } : m
+  );
+  saveMembersToStorage();
+  triggerToast("已更新默认头像颜色");
+}
+
+function handleAvatarUpload(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file || !currentMember.value) return;
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      // 自动居中裁剪并压缩为 128x128 轻量头像，便于云端同步
+      const size = 128;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const minSide = Math.min(img.width, img.height);
+      const sx = (img.width - minSide) / 2;
+      const sy = (img.height - minSide) / 2;
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+      members.value = members.value.map((m) =>
+        m.key === currentMember.value?.key ? { ...m, avatar: dataUrl } : m
+      );
+      saveMembersToStorage();
+      showAvatarModal.value = false;
+      triggerToast("已更新自定义头像");
+    };
+    img.src = reader.result as string;
+  };
+  reader.readAsDataURL(file);
+  input.value = "";
+}
+
+function clearCustomAvatar() {
+  if (!currentMember.value) return;
+  members.value = members.value.map((m) =>
+    m.key === currentMember.value?.key ? { ...m, avatar: undefined } : m
+  );
+  saveMembersToStorage();
+  triggerToast("已恢复默认头像");
+}
 
 // 快速录入 / 计划模式切换
 const entryMode = ref<"log" | "plan">("log");
@@ -1317,7 +1386,7 @@ function saveEditName() {
   members.value = members.value.map((m) =>
     m.key === currentMember.value?.key ? { ...m, name: trimmed } : m
   );
-  localStorage.setItem(STORAGE_MEMBERS_KEY, JSON.stringify(members.value));
+  saveMembersToStorage();
   isEditingName.value = false;
 }
 
@@ -1806,10 +1875,11 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
               :class="[
                 member.color,
                 member.ringColor,
-                'w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold shadow-sm ring-4 group-hover:scale-110 transition-transform duration-200',
+                'w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold shadow-sm ring-4 group-hover:scale-110 transition-transform duration-200 overflow-hidden',
               ]"
             >
-              {{ member.name.slice(0, 1).toUpperCase() }}
+              <img v-if="member.avatar" :src="member.avatar" :alt="member.name" class="w-full h-full object-cover" />
+              <span v-else>{{ member.name.slice(0, 1).toUpperCase() }}</span>
             </div>
             <span class="mt-3 font-semibold text-slate-800">{{ member.name }}</span>
             <span class="mt-1 text-xs text-slate-400 group-hover:text-slate-600 transition-colors">
@@ -1872,14 +1942,17 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
 
         <div class="flex items-center gap-3">
           <div class="flex items-center gap-2">
-            <div
+            <button
+              @click="showAvatarModal = true"
               :class="[
                 currentMember.color,
-                'w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold shadow-xs',
+                'w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-bold shadow-xs overflow-hidden hover:ring-2 hover:ring-pink-300 transition cursor-pointer',
               ]"
+              title="点击自定义头像"
             >
-              {{ currentMember.name.slice(0, 1).toUpperCase() }}
-            </div>
+              <img v-if="currentMember.avatar" :src="currentMember.avatar" :alt="currentMember.name" class="w-full h-full object-cover" />
+              <span v-else>{{ currentMember.name.slice(0, 1).toUpperCase() }}</span>
+            </button>
 
             <template v-if="isEditingName">
               <input
@@ -1905,6 +1978,12 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
                 class="text-xs text-slate-400 hover:text-slate-600 transition cursor-pointer"
               >
                 改名
+              </button>
+              <button
+                @click="showAvatarModal = true"
+                class="text-xs text-slate-400 hover:text-slate-600 transition cursor-pointer"
+              >
+                换头像
               </button>
             </template>
           </div>
@@ -3493,6 +3572,71 @@ function getDuoHeatmapColor(myCount = 0, partnerCount = 0) {
           </div>
         </main>
       </div>
+
+      <!-- 自定义头像弹窗 -->
+      <Transition name="fade">
+        <div
+          v-if="showAvatarModal"
+          class="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-xs flex items-center justify-center p-4"
+          @click.self="showAvatarModal = false"
+        >
+          <div class="w-full max-w-sm bg-white rounded-2xl shadow-xl border border-pink-100 p-6 animate-pop-in text-center">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="text-base font-bold text-slate-900">自定义头像 ({{ currentMember.name }})</h3>
+              <button
+                @click="showAvatarModal = false"
+                class="text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
+
+            <div class="flex justify-center my-4">
+              <div
+                :class="[
+                  currentMember.color,
+                  'w-20 h-20 rounded-full flex items-center justify-center text-white text-2xl font-bold shadow-md overflow-hidden ring-4 ring-pink-100',
+                ]"
+              >
+                <img v-if="currentMember.avatar" :src="currentMember.avatar" :alt="currentMember.name" class="w-full h-full object-cover" />
+                <span v-else>{{ currentMember.name.slice(0, 1).toUpperCase() }}</span>
+              </div>
+            </div>
+
+            <div class="space-y-4">
+              <label class="block w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-pink-400 to-sky-400 text-white text-xs font-medium hover:from-pink-500 hover:to-sky-500 transition cursor-pointer shadow-xs">
+                上传本地图片作为头像
+                <input
+                  type="file"
+                  accept="image/*"
+                  class="hidden"
+                  @change="handleAvatarUpload"
+                />
+              </label>
+
+              <div>
+                <p class="text-xs text-slate-400 mb-2">或选择默认纯色底色：</p>
+                <div class="flex justify-center gap-2">
+                  <button
+                    v-for="c in avatarColorOptions"
+                    :key="c"
+                    @click="setAvatarColor(c)"
+                    :class="[c, 'w-7 h-7 rounded-full border-2 border-white shadow-xs hover:scale-110 transition cursor-pointer']"
+                  ></button>
+                </div>
+              </div>
+
+              <button
+                v-if="currentMember.avatar"
+                @click="clearCustomAvatar"
+                class="text-xs text-slate-400 hover:text-rose-500 transition cursor-pointer"
+              >
+                恢复默认字母头像
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
 
       <!-- 撤销任务管理弹窗 -->
       <Transition name="fade">
