@@ -1,7 +1,7 @@
-# Tauri + Vue + TypeScript
+# OurDays
 
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
+轻量、跨平台的双人日常记录桌面端 & 移动端应用（支持运动打卡、日历子任务、双人书架、分人记账以及云端实时同步）。
 
-## Recommended IDE Setup
+## 参考与致谢
 
-- [VS Code](https://code.visualstudio.com/) + [Vue - Official](https://marketplace.visualstudio.com/items?itemName=Vue.volar) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+- 桌面宠物小猫建模与绘制思路参考自开源项目 [KuroCat](https://github.com/qianyiai/KuroCat.git)（MIT License）。
