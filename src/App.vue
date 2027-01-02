@@ -68,15 +68,92 @@ const {
   saveCurrentPlansAsTemplate,
   deleteTemplate,
   dismissPoke,
-  exportBackup
+  exportBackup,
+  hasSupabaseConfig,
+  authLoading,
+  isAuthenticated,
+  authEmail,
+  authPassword,
+  authError,
+  authSubmitting,
+  loginWithEmail,
+  logoutAuth
 } = provideDuoApp();
 </script>
 
 <template>
   <Transition name="fade" mode="out-in">
+    <!-- 验证云端登录状态 -->
+    <div
+      v-if="authLoading"
+      key="auth-loading"
+      class="min-h-screen bg-gradient-to-br from-pink-50 via-white to-sky-50 flex flex-col items-center justify-center p-6 text-slate-600"
+    >
+      <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-pink-300 to-sky-300 text-white flex items-center justify-center shadow-sm animate-pulse mb-3">
+        ♥
+      </div>
+      <p class="text-xs text-slate-400">正在验证专属账号...</p>
+    </div>
+
+    <!-- 云端账号登录界面 -->
+    <div
+      v-else-if="!isAuthenticated"
+      key="auth-login"
+      class="min-h-screen bg-gradient-to-br from-pink-50 via-white to-sky-50 flex flex-col items-center justify-center p-6 text-slate-800"
+    >
+      <div
+        class="w-full max-w-sm bg-white/95 backdrop-blur rounded-3xl shadow-lg shadow-pink-100/70 border border-pink-100 p-8 animate-pop-in"
+      >
+        <div class="text-center mb-6">
+          <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-gradient-to-br from-pink-300 to-sky-300 text-white mb-3 shadow-sm">
+            <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+            </svg>
+          </div>
+          <h1 class="text-2xl font-bold tracking-tight text-slate-900">OurDays</h1>
+          <p class="mt-1.5 text-xs text-slate-400">请使用专属账号登录以同步你们的日常数据</p>
+        </div>
+
+        <form @submit.prevent="loginWithEmail" class="space-y-3.5">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">邮箱</label>
+            <input
+              v-model="authEmail"
+              type="email"
+              autocomplete="email"
+              placeholder="输入账号邮箱..."
+              class="w-full px-3.5 py-2.5 text-sm border border-pink-100 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-pink-200"
+            />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">密码</label>
+            <input
+              v-model="authPassword"
+              type="password"
+              autocomplete="current-password"
+              placeholder="输入密码..."
+              class="w-full px-3.5 py-2.5 text-sm border border-pink-100 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-pink-200"
+            />
+          </div>
+
+          <p v-if="authError" class="text-xs text-rose-500 bg-rose-50 border border-rose-100 rounded-xl px-3 py-2">
+            {{ authError }}
+          </p>
+
+          <button
+            type="submit"
+            :disabled="authSubmitting"
+            class="w-full py-2.5 rounded-xl bg-gradient-to-r from-pink-400 to-sky-400 hover:from-pink-500 hover:to-sky-500 text-white text-sm font-semibold shadow-sm active:scale-95 transition cursor-pointer disabled:opacity-60"
+          >
+            {{ authSubmitting ? '登录中...' : '登录 OurDays' }}
+          </button>
+        </form>
+      </div>
+    </div>
+
     <!-- 身份选择界面 -->
     <div
-      v-if="!currentMember"
+      v-else-if="!currentMember"
       key="welcome"
       class="min-h-screen bg-gradient-to-br from-pink-50 via-white to-sky-50 flex flex-col items-center justify-center p-6 text-slate-800"
     >
@@ -230,6 +307,15 @@ const {
             class="text-xs px-3 py-1.5 rounded-lg border border-pink-100 bg-white text-slate-600 hover:bg-pink-50 active:scale-95 transition cursor-pointer"
           >
             切换身份
+          </button>
+
+          <button
+            v-if="hasSupabaseConfig"
+            @click="logoutAuth"
+            class="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-rose-500 hover:border-rose-200 transition cursor-pointer"
+            title="退出云端账号登录"
+          >
+            退出
           </button>
         </div>
       </header>

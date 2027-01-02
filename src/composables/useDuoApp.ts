@@ -1,5 +1,5 @@
 import { ref, computed, onMounted, onUnmounted, provide, inject, type InjectionKey } from "vue";
-import { supabase } from "../lib/supabase";
+import { supabase, hasSupabaseConfig } from "../lib/supabase";
 import type { CatBreedId } from "../components/CatPet3D.vue";
 
 export type NavTab = "home" | "calendar" | "sport" | "reading" | "diary" | "success" | "travel" | "food" | "finance";
@@ -1721,7 +1721,59 @@ export function createDuoAppContext() {
     }
   }
 
+  const authLoading = ref(hasSupabaseConfig);
+  const isAuthenticated = ref(!hasSupabaseConfig);
+  const authEmail = ref("");
+  const authPassword = ref("");
+  const authError = ref("");
+  const authSubmitting = ref(false);
+  const authUserEmail = ref("");
+  let cloudSyncStarted = false;
+
+  async function loginWithEmail() {
+    const email = authEmail.value.trim();
+    const password = authPassword.value;
+    if (!email || !password) {
+      authError.value = "请输入邮箱和密码";
+      return;
+    }
+    authSubmitting.value = true;
+    authError.value = "";
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) {
+        authError.value = error.message.includes("Invalid login credentials")
+          ? "邮箱或密码错误，请重试"
+          : error.message;
+        return;
+      }
+      isAuthenticated.value = true;
+      authUserEmail.value = data.user?.email ?? email;
+      authPassword.value = "";
+      await initCloudSync();
+      triggerToast("登录成功");
+    } catch {
+      authError.value = "登录请求失败，请检查网络连接";
+    } finally {
+      authSubmitting.value = false;
+    }
+  }
+
+  async function logoutAuth() {
+    if (!hasSupabaseConfig) return;
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // ignore
+    }
+    isAuthenticated.value = false;
+    authUserEmail.value = "";
+    cloudSyncStarted = false;
+    triggerToast("已退出账号登录");
+  }
+
   async function initCloudSync() {
+    if (!hasSupabaseConfig || !isAuthenticated.value) return;
     try {
       const { data, error } = await supabase.from("duo_data").select("key, value");
       if (!error && Array.isArray(data)) {
@@ -1730,28 +1782,57 @@ export function createDuoAppContext() {
         }
       }
 
-      supabase
-        .channel("duo_data_realtime")
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "duo_data" },
-          (payload) => {
-            const row = payload.new as { key?: string; value?: unknown } | undefined;
-            if (row?.key) {
-              applyCloudRecord(row.key, row.value);
+      if (!cloudSyncStarted) {
+        cloudSyncStarted = true;
+        supabase
+          .channel("duo_data_realtime")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "duo_data" },
+            (payload) => {
+              const row = payload.new as { key?: string; value?: unknown } | undefined;
+              if (row?.key) {
+                applyCloudRecord(row.key, row.value);
+              }
             }
-          }
-        )
-        .subscribe();
+          )
+          .subscribe();
+      }
     } catch {
       // ignore offline
     }
   }
 
-  onMounted(() => {
+  onMounted(async () => {
     window.addEventListener("keydown", handleKeydown);
     checkForAppUpdate();
-    initCloudSync();
+
+    if (hasSupabaseConfig) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (data.session?.user) {
+          isAuthenticated.value = true;
+          authUserEmail.value = data.session.user.email ?? "";
+          await initCloudSync();
+        }
+      } catch {
+        // ignore network error while checking session
+      } finally {
+        authLoading.value = false;
+      }
+
+      supabase.auth.onAuthStateChange((_event, session) => {
+        if (session?.user) {
+          isAuthenticated.value = true;
+          authUserEmail.value = session.user.email ?? "";
+          initCloudSync();
+        } else {
+          isAuthenticated.value = false;
+          authUserEmail.value = "";
+          cloudSyncStarted = false;
+        }
+      });
+    }
 
     const savedMembers = localStorage.getItem(STORAGE_MEMBERS_KEY);
     if (savedMembers) {
@@ -2660,7 +2741,17 @@ export function createDuoAppContext() {
     deleteLifeRecord,
     exportBackup,
     getCategoryStyle,
-    getDuoHeatmapColor
+    getDuoHeatmapColor,
+    hasSupabaseConfig,
+    authLoading,
+    isAuthenticated,
+    authEmail,
+    authPassword,
+    authError,
+    authSubmitting,
+    authUserEmail,
+    loginWithEmail,
+    logoutAuth
   };
 }
 
