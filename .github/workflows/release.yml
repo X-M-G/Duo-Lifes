@@ -19,6 +19,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -42,6 +44,45 @@ jobs:
           (Get-Content package.json -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$ver`"" | Set-Content package.json -NoNewline
           (Get-Content src-tauri/tauri.conf.json -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$ver`"" | Set-Content src-tauri/tauri.conf.json -NoNewline
 
+      - name: Generate release notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $body = ""
+
+          # 1. 优先读取 CHANGELOG.md 中对应版本的详细更新日志
+          if (Test-Path "CHANGELOG.md") {
+            $changelog = Get-Content "CHANGELOG.md" -Raw -Encoding UTF8
+            $escapedTag = [regex]::Escape($tag)
+            $pattern = "(?ms)^##\s+\[?$escapedTag\]?[^\r\n]*\r?\n(.*?)(?=^##\s+|\z)"
+            $match = [regex]::Match($changelog, $pattern)
+            if ($match.Success) {
+              $body = $match.Groups[1].Value.Trim()
+            }
+          }
+
+          # 2. 若未在 CHANGELOG.md 中找到，则自动提取上一个标签以来的所有提交记录
+          if ([string]::IsNullOrWhiteSpace($body)) {
+            $prevTag = (git tag --sort=-v:refname | Where-Object { $_ -ne $tag -and $_ -like "v*" } | Select-Object -First 1)
+            if ($prevTag) {
+              $commits = git log "$prevTag..$tag" --no-merges --pretty=format:"- %s (%h)"
+              $header = "### 更新内容（对比 $prevTag）"
+            } else {
+              $commits = git log "$tag" -n 20 --no-merges --pretty=format:"- %s (%h)"
+              $header = "### 更新内容"
+            }
+            $commitText = ($commits -join "`n").Trim()
+            if ([string]::IsNullOrWhiteSpace($commitText)) {
+              $commitText = "- 常规优化与版本更新"
+            }
+            $body = "$header`n`n$commitText"
+          }
+
+          $finalBody = "$body`n`n---`n> 打开 OurDays 桌面端即可自动检测并更新到最新版本。"
+          "RELEASE_BODY<<__EOF_RELEASE_BODY__" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $finalBody | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "__EOF_RELEASE_BODY__" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Build & Publish Tauri App
         uses: tauri-apps/tauri-action@v0
         env:
@@ -52,8 +93,8 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: 'Duo Lifes ${{ github.ref_name }}'
-          releaseBody: 'Duo Lifes 新版本发布，打开桌面端即可自动检测更新。'
+          releaseName: 'OurDays ${{ github.ref_name }}'
+          releaseBody: ${{ env.RELEASE_BODY }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
