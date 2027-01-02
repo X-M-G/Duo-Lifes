@@ -22,6 +22,13 @@ const {
   editBookNote,
   startUpdateBook,
   saveUpdateBook,
+  editingNoteId,
+  editingNoteBookId,
+  editingNoteContent,
+  startEditBookNote,
+  cancelEditBookNote,
+  saveEditBookNote,
+  deleteBookNote,
   activeBookKey,
   filteredBooks,
   addBook,
@@ -296,17 +303,58 @@ const {
       </div>
 
       <!-- 历史感想列表 -->
-      <ul v-if="book.notes && book.notes.length > 0" class="pt-2 border-t border-slate-100 space-y-1.5 max-h-28 overflow-y-auto">
+      <ul v-if="book.notes && book.notes.length > 0" class="pt-2 border-t border-slate-100 space-y-1.5 max-h-44 overflow-y-auto">
         <li
           v-for="n in book.notes"
           :key="n.id"
-          class="text-xs bg-amber-50/50 rounded-lg px-2.5 py-1.5 text-slate-600 flex items-start justify-between gap-2"
+          class="text-xs bg-amber-50/50 rounded-lg px-2.5 py-1.5 text-slate-600 space-y-1.5"
         >
-          <span>
-            <strong class="text-amber-600 font-medium mr-1">P.{{ n.page }}</strong>
-            {{ n.content }}
-          </span>
-          <span class="text-[10px] text-slate-400 shrink-0">{{ n.date.slice(5) }}</span>
+          <template v-if="editingNoteBookId === book.id && editingNoteId === n.id">
+            <textarea
+              v-model="editingNoteContent"
+              rows="2"
+              class="w-full px-2 py-1 text-xs border border-amber-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-amber-200 resize-y min-h-[52px]"
+            ></textarea>
+            <div class="flex justify-end gap-1.5">
+              <button
+                @click="cancelEditBookNote"
+                class="text-[11px] px-2 py-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                @click="saveEditBookNote(book.id, n.id)"
+                class="text-[11px] px-2.5 py-0.5 rounded bg-amber-400 text-white hover:bg-amber-500 cursor-pointer font-medium"
+              >
+                保存
+              </button>
+            </div>
+          </template>
+          <div v-else class="flex items-start justify-between gap-2">
+            <span class="whitespace-pre-wrap break-words">
+              <strong class="text-amber-600 font-medium mr-1">P.{{ n.page }}</strong>
+              {{ n.content }}
+            </span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="text-[10px] text-slate-400">{{ n.date.slice(5) }}</span>
+              <template v-if="bookOwner === 'me'">
+                <button
+                  @click="startEditBookNote(book.id, n)"
+                  class="text-[10px] text-slate-400 hover:text-amber-600 cursor-pointer"
+                  title="修改感想"
+                >
+                  修改
+                </button>
+                <button
+                  @click="deleteBookNote(book.id, n.id)"
+                  class="text-[10px] text-slate-400 hover:text-rose-500 cursor-pointer"
+                  title="删除感想"
+                >
+                  删除
+                </button>
+              </template>
+            </div>
+          </div>
         </li>
       </ul>
     </div>

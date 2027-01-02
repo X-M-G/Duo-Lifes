@@ -1203,6 +1203,56 @@ export function createDuoAppContext() {
     triggerToast(pageChanged ? "已更新阅读进度与感想" : "已保存感想（页数未变化，不计入当日阅读）");
   }
 
+  // 修改与删除单条阅读感想
+  const editingNoteId = ref<string | null>(null);
+  const editingNoteBookId = ref<string | null>(null);
+  const editingNoteContent = ref<string>("");
+
+  function startEditBookNote(bookId: string, note: BookNote) {
+    editingNoteBookId.value = bookId;
+    editingNoteId.value = note.id;
+    editingNoteContent.value = note.content;
+  }
+
+  function cancelEditBookNote() {
+    editingNoteBookId.value = null;
+    editingNoteId.value = null;
+    editingNoteContent.value = "";
+  }
+
+  function saveEditBookNote(bookId: string, noteId: string) {
+    const content = editingNoteContent.value.trim();
+    if (!content) {
+      triggerToast("感想内容不能为空");
+      return;
+    }
+    books.value = books.value.map((b) => {
+      if (b.id !== bookId || !Array.isArray(b.notes)) return b;
+      return {
+        ...b,
+        notes: b.notes.map((n) => (n.id === noteId ? { ...n, content } : n)),
+      };
+    });
+    saveBooksToStorage();
+    cancelEditBookNote();
+    triggerToast("已修改阅读感想");
+  }
+
+  function deleteBookNote(bookId: string, noteId: string) {
+    books.value = books.value.map((b) => {
+      if (b.id !== bookId || !Array.isArray(b.notes)) return b;
+      return {
+        ...b,
+        notes: b.notes.filter((n) => n.id !== noteId),
+      };
+    });
+    if (editingNoteBookId.value === bookId && editingNoteId.value === noteId) {
+      cancelEditBookNote();
+    }
+    saveBooksToStorage();
+    triggerToast("已删除阅读感想");
+  }
+
   const activeBookKey = computed(() =>
     bookOwner.value === "me" ? currentKey.value : partnerMember.value?.key
   );
@@ -2531,6 +2581,13 @@ export function createDuoAppContext() {
     editBookNote,
     startUpdateBook,
     saveUpdateBook,
+    editingNoteId,
+    editingNoteBookId,
+    editingNoteContent,
+    startEditBookNote,
+    cancelEditBookNote,
+    saveEditBookNote,
+    deleteBookNote,
     activeBookKey,
     filteredBooks,
     saveBooksToStorage,
